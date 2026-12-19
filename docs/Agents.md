@@ -50,3 +50,34 @@ For a controlled before/after, replay the same scenes with the same save, mods, 
 - **Keep repeatable prefixes stable.** Same-model requests can reuse matching prefixes on a supported route. Verify the hit rate before changing model rotation or setting more breakpoints; some endpoints charge extra for writes. Do not reuse completed NPC replies just because the last line matches: speaker, game state, and available actions may differ.
 - **Save larger amounts by avoiding paid calls.** If local hardware can handle it, first A/B a local backend on simple auxiliary jobs your build can route separately; keep the cloud dialogue model until local quality passes. Local TTS is another way to remove cloud charges without changing the dialogue text. For a native-engine follow-up, profile duplicate requests, prefer existing deterministic results before asking a model, and coalesce identical in-flight work only when the underlying actor/state and output contract match.
 - **Cap reasoning selectively.** Test low or no reasoning for simple classification and short transformations only on models that explicitly support it. [Hiding reasoning](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens#excluding-reasoning-tokens-chat-completions-only) does not stop it from being billed. Tight output caps can truncate dialogue or structured results and increase retries, so check finish reasons and compare end-to-end costs before changing a preset.
+
+### Optional local usage tracker
+
+`utilities/usage_tracker.py` requires only Python 3.9+ and does not run inside Skyrim. Keep **Record Requests** off during ordinary play; this tracker does not require it for OpenRouter.
+
+**OpenRouter:** Set `OPENROUTER_MANAGEMENT_KEY` in your shell to a read-only management key with activity access. Use the **hash** of the API key SkyrimNet already uses (not its secret). If that key also serves other apps, the report includes those requests too; use a SkyrimNet-only key for clean attribution. Re-run the first command periodically to retain history beyond the provider's previous 30 completed UTC days. A repeated pull updates the matching daily rows, not their totals a second time. This mode cannot tell which prompt, variant or add-on used a shared model.
+
+```sh
+python utilities/usage_tracker.py openrouter --api-key-hash YOUR_KEY_HASH
+python utilities/usage_tracker.py report --group model --sort charge
+python utilities/usage_tracker.py report --group day --sort tokens
+```
+
+**Per-request data (any provider):** If you have request-level usage from your client or provider, normalize it to JSON Lines (one object per actual attempt, including retries; stable unique `id` across files in the same scope). Example:
+
+```json
+{"date":"2026-12-19","id":"req-1","provider":"Fateless","variant":"default","prompt":"dialogue_response","model":"model-label","input_tokens":2200,"output_tokens":125,"cached_tokens":1800,"reasoning_tokens":10,"cost":0.25,"unit":"Fateless credits"}
+```
+
+```sh
+python utilities/usage_tracker.py import after.jsonl --scope after
+python utilities/usage_tracker.py report --scope after --group prompt --sort tokens
+```
+
+Use separate scopes for before/after runs and for unrelated capture sources. Omit metrics or charges that the source doesn't report; the tracker displays `?` (missing) or `*` (partial) rather than inventing them. Input and output counts are totals, not exclusive of cached and reasoning tokens. The tracker records only identifiers, dimensions and usage counters, not dialogue, request payloads, or API credentials. `--db PATH` (before the command) selects the local SQLite file. BYOK charges and OpenRouter charges are shown separately. This is not a parser for raw SkyrimNet logs or a Fateless credit feed; automatic per-prompt accounting for providers that don't expose it requires usage instrumentation in the native engine.
+
+### What the offline benchmark can and cannot tell us
+
+Using mocked game decorators, a short conversation, sample add-on bio fragments and two eligible actions, the base action selector went from 817 to 410 input tokens and its category drill-down from 423 to 291 (plain-text mode; `o200k_base`, excluding chat role markers). The rendered user payload was unchanged. Both also format the latest player line just once instead of formatting every candidate line. Memory generation had the largest pre-change prompt among the sampled full requests (1,723 → 591); speaker selection had the largest remaining prompt in this fixture (727–811, across strictness settings). Neither is necessarily the biggest bill: request frequency, output/reasoning, cache hits, and prices can change the ranking.
+
+Next test in an actual save before trimming more context: compare a normal action, a SeverActions category that executes exactly once, and an IntelEngine appointment/quest follow-up that still reaches dialogue; also check the Content Library for a higher-priority prompt override. The offline tests use add-on-shaped fixtures, not running copies of the two mods. Preserve action schemas and profile/history decorators until live traces show which inputs are consistently redundant.

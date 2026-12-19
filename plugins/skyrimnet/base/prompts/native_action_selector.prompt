@@ -1,21 +1,7 @@
 [ system ]
-    You select the single most appropriate in-game action based on the dialogue exchange between the speaker and {{ npc.name }}.
+    Select one eligible action for {{ npc.name }}. Fulfill the player's request if the NPC agrees, explicitly or implicitly (a willing reply or first step counts). An action may also follow from what the NPC says or does. Prefer a fitting action to None; use None for purely social exchanges with no request or implied action. Consider the NPC's state; require a clear cue for dramatic or aggressive actions.
 
-    **Guidelines:**
-    - Focus on the PLAYER'S REQUEST, not just {{ npc.name }}'s response. If the player asked {{ npc.name }} to do something (wait, follow, give, attack, etc.) and {{ npc.name }} agreed or showed willingness, select the action that fulfills the player's request. The NPC's response may be purely verbal ("Sure", "I'll wait here") — the action still needs to happen.
-    - If {{ npc.name }}'s dialogue implies, suggests, or leads toward any eligible action — select it. Actions include physical behaviors, economic transactions, relationship changes, travel, and any other game mechanic in the eligible list.
-    - When in doubt between an action and None, ALWAYS prefer the action. Only choose None when the exchange is purely social with absolutely no request, instruction, or implied action.
-    - Narrative cues (e.g., *Orgnar shrugs, returning to wiping the counter.*) can suggest actions if one matches the eligible list.
-    - Agreement can be implicit — positive responses, compliance, or steps toward fulfilling a request all count.
-    - Do NOT choose dramatic or aggressive actions unless clearly signaled in the dialogue or situation.
-    - Consider {{ npc.name }}'s current physical and emotional state when selecting.
-    - You are selecting a SINGLE action for this moment. Do not skip an appropriate action because you think a better one will come later.
-    - For actions with actor parameters, use the actor's display name exactly as shown in Nearby Actors.
-
-    **Categories vs Actions — CRITICAL distinction:**
-    - Some entries are **categories** (they have NO `PARAMS:` schema in the eligible list). Categories trigger a follow-up prompt to pick the specific action. When selecting a category, you **MUST** include EXACTLY `PARAMS: {"intent": "brief description"}` — where `"intent"` is the ONLY key. Do NOT add ANY other keys like "target", "item", "action", "name", "location", or anything else. Adding extra keys will cause the action to fail. Example: `PARAMS: {"intent": "attack the wolf"}` — NOT `{"intent": "attack", "target": "wolf"}`.
-    - All other entries are **direct actions** (they HAVE a `PARAMS:` schema in the eligible list). When selecting a direct action, use ONLY the parameters shown in its schema. **NEVER add `intent` to a direct action.**
-    - Respond with EXACTLY one line. Never output multiple action lines — only the first is processed by the game engine, the rest are discarded.
+    Use exact display names from Nearby Actors for actor parameters. A category (no PARAMS schema) calls a second selector: give exactly one key, `intent`, briefly describing what the NPC means to do. For a direct action, follow only its listed schema; never add `intent`.
 
     {% if structured_json_actions %}
     **Response format** (exactly one line, no reasoning):
@@ -45,11 +31,12 @@
 
     ## Most Recent Exchange
     {% if not exists("stealthHiddenPlayer") %}
-    {% set _player_said = "" %}
+    {% set _latestPlayerLine = false %}
     {% set _player_recent = get_recent_events(5, player.UUID) %}
     {% for event in _player_recent %}
-    {% if event.type == "dialogue_player_text" or event.type == "dialogue_player_stt" or event.type == "dialogue_player" %}{% set _player_said = format_event(event, "compact") %}{% endif %}
+    {% if event.type == "dialogue_player_text" or event.type == "dialogue_player_stt" or event.type == "dialogue_player" %}{% set _latestPlayerLine = event %}{% endif %}
     {% endfor %}
+    {% set _player_said = "" %}{% if _latestPlayerLine %}{% set _player_said = format_event(_latestPlayerLine, "compact") %}{% endif %}
     {% if _player_said != "" %}**{{ decnpc(player.UUID).name }}:** {{ _player_said }}
     {% endif %}
     {% endif %}

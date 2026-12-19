@@ -49,3 +49,6 @@ Build_Config_Local.ps1
 SKSE/Plugins/SkyrimNet/library/
 SKSE/Plugins/SkyrimNet/overlay/
 SKSE/Plugins/SkyrimNet/saves/
+
+# Local inference usage history
+skyrimnet-usage.sqlite3*
