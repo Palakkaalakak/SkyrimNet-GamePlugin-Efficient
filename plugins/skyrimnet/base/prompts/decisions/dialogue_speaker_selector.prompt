@@ -48,9 +48,11 @@ No one has spoken yet.
 {% endif %}
 [ end state ]
 
+{% set _virtualSpeakerIds = [] %}
 [ state candidates ]
 {% for c in decision_speakers %}
 {% set cinfo = decnpc(c.UUID) %}
+{% if c.isVirtual %}{% set _virtualSpeakerIds = append(_virtualSpeakerIds, c.UUID) %}{% endif %}
 {{ cinfo.name }}{% if cinfo.isVirtual %}{% if c.isPrivateVirtual %} (virtual: a voice only {{ player.name }} hears){% else %} (virtual: heard by everyone here, but not physically present){% endif %}{% else %} ({{ cinfo.gender }} {{ cinfo.race }}, {{ units_to_meters(c.distance) }}m away){% endif %}{% if tagCompanion and is_follower(c.UUID) %} [COMPANION]{% endif %}{% if tagEngaged and is_in_package(c.UUID, "SkyrimNet_PlayerFollowPackage") %} [ENGAGED]{% endif %}{% if tagInScene and ((is_plugin_loaded("SexLab.esm") and is_in_faction(c.UUID, "SexLabAnimatingFaction")) or (is_plugin_loaded("OStim.esp") and is_in_faction(c.UUID, "OStimExcitementFaction"))) %} [IN SCENE]{% endif %}
 - {{ render_character_profile("short_inline", c.UUID) }}
 - Interjection: {{ render_character_profile("interject_inline", c.UUID) }}
@@ -71,6 +73,9 @@ Anyone else, companions and virtual NPCs included, speaks only when their Interj
 {% else %}
 A companion speaks when their Interjection guidance in `candidates` fits what was just said or what just happened, or when something just happened to {{ player.name }}: a fight, a close call, a find, a choice {{ player.name }} just made. Other people's talk is no reason for a companion unless their guidance fits it. Anyone else speaks when their Interjection guidance fits what was just said or what just happened; a fit with the topic counts, but a bystander listed only because they are nearby, or who merely has an opinion, does not. Someone whose guidance is missing or still a placeholder speaks only when addressed. A virtual NPC has no body and needs a clear match.
 {% endif %}
+{% if length(_virtualSpeakerIds) > 0 %}
+Choose a [virtual speaker] option only if that speaker was addressed or their Interjection guidance clearly fits what just happened.
+{% endif %}
 Choose a player target only when the line is genuinely for {{ player.name }}. After two or three exchanges between the same two NPCs the topic is usually spent; the next line pivots to the player or the scene goes quiet.
 {% if strictness == "strict" %}
 Choose `none` when no one was addressed and no one's guidance matches, when the last line closed the exchange (a farewell, thanks, an answered question, an agreement), when {{ player.name }} was asked a direct question and should answer, or when the same two NPCs are looping. Do not choose `none` when someone was asked a question they have not answered.
@@ -79,8 +84,7 @@ Choose `none` when the last line closed the exchange (a farewell, thanks, an ans
 {% endif %}
 [ criteria ]
 {% for p in decision_pairs %}
-{% set pv = false %}{% for s in decision_speakers %}{% if s.UUID == p.speakerUUID and s.isVirtual %}{% set pv = true %}{% endif %}{% endfor %}
-{{ p.key }}: {{ p.speakerName }} speaks to {% if p.targetKind == "player" %}the player, {{ p.targetName }}{% else %}{{ p.targetName }}{% endif %}{% if pv %} (right only if {{ p.speakerName }} was addressed or {{ p.speakerName }}'s Interjection guidance clearly matches what just happened){% endif %}
+{{ p.key }}: {% if p.speakerUUID in _virtualSpeakerIds %}[virtual speaker] {% endif %}{{ p.speakerName }} speaks to {% if p.targetKind == "player" %}the player, {% endif %}{{ p.targetName }}
 {% endfor %}
 {% if strictness == "chatty" %}
 none: No one speaks. The conversation pauses or ends here.

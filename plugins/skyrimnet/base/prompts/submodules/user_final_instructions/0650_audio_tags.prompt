@@ -1,12 +1,14 @@
+{# The cached dialogue block already rendered these rules. Skip even the TTS lookups in the tail. #}
+{% if not default(stable_split, false) %}
 {% set actor_tags_enabled = is_audio_tags_enabled(npc.UUID) %}
 {% set narrator_tags_enabled = is_audio_tags_enabled(get_narrator_uuid()) and is_narration_enabled() %}
 {% set dialogue_mode = render_mode == "full" or render_mode == "transform" %}
 {% set thought_mode = render_mode == "thoughts" %}
 {% set has_audio_tags = actor_tags_enabled or narrator_tags_enabled %}
 
-{% if has_audio_tags and (dialogue_mode or thought_mode) and not default(stable_split, false) %}
+{% if has_audio_tags and (dialogue_mode or thought_mode) %}
   {% set tts_engine = get_actor_tts(npc.UUID) %}
-  {% set is_freeform_tags = tts_engine == "openai_compatible" and is_audio_tags_enabled(npc.UUID) and not uses_higgs_native_tags(npc.UUID) and length(get_allowed_audio_tags(npc.UUID)) == 0 %}
+  {% set is_freeform_tags = tts_engine == "openai_compatible" and actor_tags_enabled and not uses_higgs_native_tags(npc.UUID) and length(get_allowed_audio_tags(npc.UUID)) == 0 %}
   {% set useHiggsV3Tags = uses_higgs_native_tags(npc.UUID) %}
   {% set useChatterboxTags = tts_engine == "chatterbox" and actor_tags_enabled %}
   {# Fateless runs Inworld TTS-2. The inworld engine is left out: a saved older model_id may speak a direction aloud. #}
@@ -175,4 +177,4 @@
     Use sparingly—1-2 per response max.
   {% endif %}
 {% endif %}
-
+{% endif %}

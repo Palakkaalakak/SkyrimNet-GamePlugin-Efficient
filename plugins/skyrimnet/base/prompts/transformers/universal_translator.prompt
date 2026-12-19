@@ -18,10 +18,6 @@
 {% set responseLineCount = 1 %}
 {% if exists("lineCount") %}{% set responseLineCount = lineCount %}{% endif %}
 {% set preserveResponseLines = not hasSpeechPattern and responseLineCount > 1 %}
-{% set outputLineLabel = "line" %}
-{% if preserveResponseLines %}{% set outputLineLabel = "lines" %}{% endif %}
-{% set translationBlockInstructions = "" %}
-{% if hasTranslation %}{% if preserveResponseLines %}{% set translationBlockInstructions = ", with a block after every sentence" %}{% else %}{% set translationBlockInstructions = " with a block after every sentence" %}{% endif %}{% endif %}
 [ system ]
 [ cache ]
 You are {{ decnpc(npc.UUID).name }}, a {{ decnpc(npc.UUID).gender }} {{ decnpc(npc.UUID).race }} in Skyrim.
@@ -29,86 +25,49 @@ You are {{ decnpc(npc.UUID).name }}, a {{ decnpc(npc.UUID).gender }} {{ decnpc(n
 {{ render_character_profile("speech_style", npc.UUID) }}
 [ end cache ]
 
-## YOUR TASK
 {% if hasSpeechPattern %}
-You will transform dialogue lines to match {{ npc.name }}'s speech pattern{% if hasSpokenLanguage %}, written in {{ spokenLanguageName }}, the language {{ npc.name }} speaks{% endif %}. You may use the conversation history as context to inform HOW to transform the line (understanding the situation, relationships, tone), but you are NOT responding to the conversation - you are rewriting a line that {{ npc.name }} needs to say.
-
-## Speech Pattern to Apply
+[ cache ]
+Rewrite dialogue in {{ npc.name }}'s voice using this speech pattern:
 {{ speechPattern }}
+[ end cache ]
 {% else %}
-You will say dialogue lines in {{ spokenLanguageName }}, the language {{ npc.name }} speaks. You may use the conversation history as context to inform HOW to say the line (understanding the situation, relationships, tone), but you are NOT responding to the conversation - you are translating a line that {{ npc.name }} needs to say.
+Prepare dialogue for {{ npc.name }}.
 {% endif %}
 
 {{ render_template("submodules\\system_head\\0010_setting") }}
 
-## Transformation Rules
-- The ORIGINAL DIALOGUE is what {{ npc.name }} needs to say (it may be generic/out of character)
-{% if hasSpeechPattern %}
-- Transform it to match the Speech Pattern while preserving the original intent
-{% endif %}
+Keep the original meaning and intent. Use history for tone, relationships and wording, not as a conversation to answer.
 {% if hasSpokenLanguage %}
-- Write it in {{ spokenLanguageName }}: natural spoken {{ spokenLanguageName }} in {{ npc.name }}'s register, with the established {{ spokenLanguageName }} localization of Elder Scrolls names and terms; the same meaning and about the same length as the ORIGINAL DIALOGUE
-{% if preserveResponseLines %}
-- The ORIGINAL DIALOGUE has {{ responseLineCount }} lines. Write exactly {{ responseLineCount }} lines, one for each line of it, in the same order, each on its own line, with no numbers and no blank lines
+Use natural spoken {{ spokenLanguageName }} in {{ npc.name }}'s register, with established Elder Scrolls localization and about the original length.
+{% else if not hasSpeechPattern %}
+Keep the original spoken wording; only the subtitles are translated.
 {% endif %}
+{% if preserveResponseLines %}
+Output exactly {{ responseLineCount }} lines corresponding to the original lines in order, without numbering or blank lines.
 {% endif %}
 {% if hasTranslation %}
-- Right after each {% if hasSpokenLanguage %}{{ spokenLanguageName }} {% endif %}sentence, inside <translation>...</translation>, give that sentence in {{ translatedLanguageName }}, for the subtitles only: one block per sentence, the last one included
-- Write each block before you start the next sentence, never all of them at the end. The shape: first sentence <translation>first sentence translated</translation> second sentence <translation>second sentence translated</translation>
-{% else if hasSpokenLanguage %}
-- Output only the {{ spokenLanguageName }} words: no translation, no notes
-{% endif %}
-- Use the conversation context to understand the situation, but DO NOT treat the ORIGINAL DIALOGUE as a response to the last message
-- The ORIGINAL DIALOGUE's meaning must be preserved - only the {% if hasSpeechPattern %}style/wording{% else %}language{% endif %} changes
-- Output ONLY the {% if hasSpeechPattern %}transformed{% else %}{{ spokenLanguageName }}{% endif %} {{ outputLineLabel }}{{ translationBlockInstructions }}, nothing else
-- No explanations, commentary, or alternatives
-{% if hasSpeechPattern and not hasSpokenLanguage %}
-- If it already fits, return it unchanged
+After EACH sentence, including the last, put its subtitle in {{ translatedLanguageName }} inside `<translation>...</translation>` before writing the next sentence.
+Example shape: First sentence. <translation>First subtitle.</translation> Second sentence. <translation>Second subtitle.</translation>
 {% endif %}
 {% if hasSpeechPattern %}
-- Use multiple sentences if over 10 words; first sentence max 10 words
+{% if not hasSpokenLanguage %}If the original already fits the pattern, keep its wording.{% endif %}
+If the rewrite is over 10 words, use multiple sentences; the first has at most 10 words.
 {% endif %}
+Output only the resulting dialogue{% if hasTranslation %} and required subtitle blocks{% endif %}; no commentary or alternatives.
 [ end system ]
 
 {{ render_template("components\\event_history") }}
 
-{% if preSentDialogue | length > 0 %}
+{% set hasContinuation = length(preSentDialogue) > 0 %}
+{% if hasContinuation %}
 [ assistant ]
 {{ preSentDialogue }}
 [ end assistant ]
+{% endif %}
 
 [ user ]
 {{ render_template("submodules\\cache_split\\npc_profile_dynamic", {"stable_split": true}) }}
 
-{% if hasSpeechPattern %}
-Continue transforming to match this speech pattern{% if hasSpokenLanguage %}, in {{ spokenLanguageName }}{% endif %}:
-{{ speechPattern }}
-{% else %}
-Continue in {{ spokenLanguageName }}.
-{% endif %}
-
-The next part {{ npc.name }} needs to say is:
-"{{originalDialogue}}"
-
-{% if hasSpeechPattern %}Transform this continuation to match the speech pattern above and flow naturally from what was already said. Output only the transformed line{{ translationBlockInstructions }}.{% else %}Say this continuation in {{ spokenLanguageName }}, flowing naturally from what was already said. Output only the {{ spokenLanguageName }} {{ outputLineLabel }}{% if preserveResponseLines %}, one for each line above{% endif %}{{ translationBlockInstructions }}.{% endif %}
+{% if hasContinuation %}Continue smoothly from what was already said. {% endif %}{% if hasSpeechPattern %}Apply the speech pattern above. {% endif %}{% if hasSpokenLanguage %}Write in {{ spokenLanguageName }}. {% endif %}Transform only this original dialogue:
+"{{ originalDialogue }}"
 [ end user ]
-
-{% else %}
-
-[ user ]
-{{ render_template("submodules\\cache_split\\npc_profile_dynamic", {"stable_split": true}) }}
-
-{% if hasSpeechPattern %}
-Transform this line to match this speech pattern{% if hasSpokenLanguage %}, in {{ spokenLanguageName }}{% endif %}:
-{{ speechPattern }}
-{% else %}
-Say {% if preserveResponseLines %}these lines{% else %}this line{% endif %} in {{ spokenLanguageName }}.
-{% endif %}
-
-{{ npc.name }} needs to say:
-"{{originalDialogue}}"
-
-{% if hasSpeechPattern %}Rewrite it to match the speech pattern above while keeping the same meaning. Use the conversation context to inform your transformation if needed. Output only the transformed line{{ translationBlockInstructions }}.{% else %}Keep the same meaning and length. Use the conversation context to inform the wording if needed. Output only the {{ spokenLanguageName }} {{ outputLineLabel }}{% if preserveResponseLines %}, one for each line above{% endif %}{{ translationBlockInstructions }}.{% endif %}
-[ end user ]
-
-{% endif %}

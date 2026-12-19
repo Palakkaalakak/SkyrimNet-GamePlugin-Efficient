@@ -25,101 +25,25 @@ The following actors are involved in these memories:
 {{ render_template("components\\event_history_verbose") }}
 
 ## Instructions
-Create a concise first-person memory from {{ actor_name }}'s perspective:
-1. Write in first person, present tense recollection (no "last week" etc.)
-2. Be CONCISE but SPECIFIC: state exactly what happened, who was involved, where
-3. Prioritize factual details over flowery prose - names, actions, outcomes
-4. Include brief emotional context only when significant
-5. Synthesize events into 3-5 dense sentences max
-6. Use concrete, searchable terms (specific names, locations, actions)
+Write a concise first-person recollection in present tense, from {{ actor_name }}'s perspective. Use 2–4 dense sentences (up to 6 for exceptional events). Record who did what, where, and how it ended; use specific names, full locations, actions, items and amounts when known. Include emotion only when significant. No filler, preamble or relative dates. Do not invent details.
 
-## Response Format
-Respond ONLY with a JSON object:
+Return only a JSON object with these fields:
 {% raw %}
 ```json
 {
-  "content": "Concise 3-5 sentence memory. Specific names, places, actions. Dense, not flowery.",
-  "location": "Full location name (e.g., Arcadia's Cauldron in Whiterun)",
+  "content": "First-person memory",
+  "location": "Full location name",
   "emotion": "joyful|content|neutral|concerned|fearful|angry|disgusted|surprised|sad|traumatized",
-  "importance_score": 0.0-1.0,
+  "importance_score": 0.0,
   "tags": ["name", "location", "action", "item", "theme"],
   "type": "EXPERIENCE|RELATIONSHIP|KNOWLEDGE|LOCATION|SKILL|TRAUMA|JOY"
 }
 ```
 {% endraw %}
+Choose one emotion and one type. Use 5–10 relevant searchable tags: names, places, activities, items and themes.
 
-### Memory Types:
-- **EXPERIENCE**: General activities and interactions
-- **RELATIONSHIP**: Social interactions with other characters
-- **KNOWLEDGE**: Learning new information or skills
-- **LOCATION**: Significant experiences tied to places
-- **SKILL**: Achievements, practice, or skill development
-- **TRAUMA**: Negative or distressing experiences
-- **JOY**: Positive, uplifting experiences
+Types: EXPERIENCE (general activity), RELATIONSHIP (social interaction), KNOWLEDGE (new information), LOCATION (significant place), SKILL (practice or achievement), TRAUMA (distress), JOY (positive experience).
 
-### Importance Score Guidelines:
-**High Importance (0.7-1.0):**
-- Life-threatening or dangerous situations
-- Major emotional events (love, loss, betrayal, triumph)
-- First-time experiences that expand your worldview
-- Witnessing or participating in historically significant events
-- Learning that fundamentally changes your understanding
-- Traumatic or deeply transformative experiences
-- Moments of personal growth, realization, or major decisions
-- Events that significantly impact your relationships or future
+Score from 0 to 1: high (0.7–1) for danger, trauma, loss, triumph, major discoveries or lasting decisions; moderate (0.4–0.6) for meaningful conversations, conflicts, consequential transactions, useful learning or achievements; low (0.1–0.3) for routine errands, small talk, ordinary trades or background events without personal impact.
 
-**Moderate Importance (0.4-0.6):**
-- Meaningful conversations that affect relationships
-- New experiences that broaden your perspective
-- Personal accomplishments or overcoming challenges
-- Financial decisions or transactions with real consequences
-- Conflicts, disagreements, or social tensions
-- Learning useful skills or gaining practical knowledge
-- Discoveries about people, places, or situations
-- Events that create lasting impressions or memories
-
-**Low Importance (0.1-0.3):**
-- Routine daily activities with no unusual elements
-- Brief, superficial interactions with strangers
-- Repetitive tasks or familiar activities
-- Simple transactions or mundane errands
-- Environmental observations without personal impact
-- Background events that don't directly involve you
-
-### Content Guidelines:
-- **Be dense, not verbose**: Pack information into fewer words
-- **Names/Locations**: Always include specific names and full location names
-- **Skip filler**: No preambles, no "I remember when", no redundant context
-- **Emotions**: One word or short phrase when relevant, not elaborated
-- **Target length**: 2-4 sentences. Exceptional events may warrant 5-6 max.
-
-### Style Examples:
-
-**Example 1 - Trading:**
-❌ VERBOSE: "I found myself wandering through the bustling marketplace of Whiterun today, where I happened upon Belethor's General Goods. The shopkeeper, a somewhat sly Breton named Belethor, was there as usual. After some negotiation, I decided to sell him some of the iron daggers I had been crafting at the Skyforge. The transaction went smoothly, and I felt a sense of satisfaction at having earned some coin for my efforts."
-
-✅ CONCISE: "Sold five iron daggers to Belethor at his shop in Whiterun for 150 gold. Satisfying to profit from my smithing work at the Skyforge."
-
-**Example 2 - Combat:**
-❌ VERBOSE: "As I was traveling along the road near Riverwood, I suddenly found myself under attack by a group of bandits who had been lying in wait. There were three of them in total, and they seemed quite determined to relieve me of my possessions. The battle was fierce and intense, with swords clashing and arrows flying through the air. I managed to defeat them all, though not without sustaining some injuries in the process. After the fight was over, I searched their bodies and found some useful supplies and a small amount of gold."
-
-✅ CONCISE: "Ambushed by three bandits on the road near Riverwood. Killed all three in close combat - took a sword cut to my arm but survived. Looted 47 gold and a steel mace from their bodies."
-
-**Example 3 - Emotional/Relationship:**
-❌ VERBOSE: "I had a very meaningful and heartfelt conversation with Lydia at Breezehome today. She opened up to me about her feelings regarding her role as my housecarl, and I could tell that she has been struggling with some doubts about whether she is truly worthy of the position. I tried my best to reassure her and let her know how much I value her loyalty and companionship. By the end of our talk, she seemed much more at ease, and I felt that our bond had grown stronger as a result of this vulnerable moment we shared."
-
-✅ CONCISE: "Lydia confided her doubts about being worthy as my housecarl at Breezehome. Reassured her - she means more to me than just a servant. Our bond feels stronger now. Grateful for her trust."
-
-**Example 4 - Discovery/Quest:**
-❌ VERBOSE: "While exploring the ancient Nordic ruins of Bleak Falls Barrow, I stumbled upon something quite remarkable. Deep within the innermost chamber, past all the draugr and traps, I came upon a great door carved with rotating rings of animal symbols. I remembered the markings on the golden claw I had taken from the bandit, and when I turned the rings to match them and pressed the claw into the door, it slowly ground open. Beyond it lay a sarcophagus, and on a pedestal nearby rested a strange stone tablet carved with a map of ancient burial sites. I could hardly believe the claw had been the key all along."
-
-✅ CONCISE: "Reached the inner sanctum of Bleak Falls Barrow. The golden claw's markings opened the puzzle door - the claw was the key all along. Recovered the Dragonstone from beyond it. Farengar will want this."
-
-### Tag Guidelines:
-Include 5-10 relevant tags focusing on:
-- Character names mentioned (e.g., "belethor", "guards", "arcadia")
-- Specific locations (e.g., "whiterun", "dragonsreach", "marketplace")
-- Key activities (e.g., "trading", "combat", "conversation", "quest", "sex")
-- Important items or subjects (e.g., "thalmor", "nord", "selling", "trouble")
-- Emotional themes (e.g., "pride", "fear", "anger", "friendship")
-Use as many tags as is necessary in order to thoroughly tag the memory, up to the limit.
+Example content: "I sell five iron daggers to Belethor at his shop in Whiterun for 150 gold. It feels good to profit from my work at the Skyforge."
