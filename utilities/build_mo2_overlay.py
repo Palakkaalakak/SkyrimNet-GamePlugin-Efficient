@@ -26,7 +26,28 @@ PROMPTS = (
 )
 
 
-def build(output, version, upstream=None):
+RUNTIME_SHA256 = '1ec066fb61ba5e8c73e29e048cd07c26850f74585e3a116005135b31b8004890'
+YAML_SHA256 = '79005a0d97d5ddabfeeea4cf676af11e647e41d81c9a7722a193022accdb6b7c'
+
+
+def portable_setup(runtime, yaml_wheel):
+    prefix = 'EfficientPrompts-Tools/runtime/'
+    result = {}
+    for source, expected in ((runtime, RUNTIME_SHA256), (yaml_wheel, YAML_SHA256)):
+        if sha256(source.read_bytes()).hexdigest() != expected:
+            raise ValueError(f'Unexpected bundled dependency digest: {source.name}')
+        with ZipFile(source) as package:
+            result.update({prefix + item: package.read(item) for item in package.namelist() if not item.endswith('/')})
+    result[prefix + 'python313._pth'] = b'python313.zip\r\n.\r\n..\r\n'
+    result['Setup MultiProxy.cmd'] = (ROOT / 'utilities/Setup MultiProxy.cmd').read_text().replace('\n', '\r\n').encode()
+    result['EfficientPrompts-Tools/setup_multiproxy.py'] = (ROOT / 'utilities/setup_multiproxy.py').read_bytes()
+    result['SKSE/Plugins/SkyrimNet/config/Efficient-discovery.txt'] = (
+        b'This file lets MultiProxy identify the mod directory before the game initializes settings.\r\n'
+        b'Run Setup MultiProxy.cmd after the first launch to register the active settings location.\r\n')
+    return result
+
+
+def build(output, version, upstream=None, runtime=None, yaml_wheel=None):
     manifest = {
         'id': PACK_ID, 'type': 'bundle', 'title': 'Efficient Prompts for SkyrimNet',
         'tagline': 'Smaller versions of selected SkyrimNet prompts',
@@ -41,6 +62,10 @@ def build(output, version, upstream=None):
     files['EfficientPrompts-Tools/check_multiproxy_vision.py'] = (ROOT / 'utilities/check_multiproxy_vision.py').read_bytes()
     files['EfficientPrompts-Tools/configure_multiproxy_vision.py'] = (ROOT / 'utilities/configure_multiproxy_vision.py').read_bytes()
     files['EfficientPrompts-Tools/README.md'] = (ROOT / 'docs/Agents.md').read_bytes()
+    if runtime is not None or yaml_wheel is not None:
+        if runtime is None or yaml_wheel is None:
+            raise ValueError('Both --runtime and --yaml-wheel are required for portable setup')
+        files.update(portable_setup(runtime, yaml_wheel))
     # Fixed timestamps and explicit members keep the archive deterministic and exclude working files.
     if upstream is not None:
         digest = sha256()
@@ -73,12 +98,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path)
     parser.add_argument('--upstream', type=Path, help='Include the original official SkyrimNet-1.4.2-rc1.zip')
+    parser.add_argument('--runtime', type=Path, help='Pinned Windows CPython 3.13.11 embeddable ZIP')
+    parser.add_argument('--yaml-wheel', type=Path, help='Pinned Windows PyYAML 6.0.3 CPython 3.13 wheel')
     parser.add_argument('--version', default='1.0.0')
     args = parser.parse_args()
     if not re.fullmatch(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', args.version):
         parser.error('--version must use MAJOR.MINOR.PATCH')
     try:
-        build(args.output, args.version, args.upstream)
+        build(args.output, args.version, args.upstream, args.runtime, args.yaml_wheel)
     except (OSError, ValueError) as error:
         parser.exit(1, f'Build failed: {error}\n')
 

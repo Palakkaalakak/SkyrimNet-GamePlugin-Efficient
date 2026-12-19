@@ -48,26 +48,9 @@ def assign_vision(config, provider):
         variants[variant] = entry
 
 
-def configure(config_dir, port, provider_id=None, apply=False):
-    import yaml
-
-    path = config_dir / 'OpenRouter.yaml'
-    original = path.read_bytes()
-    try:
-        config = yaml.safe_load(original)
-        providers = yaml.safe_load((config_dir / 'Providers.yaml').read_bytes())['providers']
-        provider = select_provider(providers, port, provider_id)
-        assign_vision(config, provider)
-    except (TypeError, KeyError, yaml.YAMLError) as error:
-        # Do not print YAML diagnostics; they may include API keys.
-        raise ValueError('Could not read the expected SkyrimNet settings structure') from error
-    if not apply:
-        return 'Preview only. Use --apply to write the two assignments.', provider
-    if config == yaml.safe_load(original):
-        return 'Already configured; no files written.', provider
-    backup = path.with_name('OpenRouter.yaml.before-multiproxy-vision.bak')
-    output = yaml.safe_dump(config, sort_keys=False, allow_unicode=True).encode('utf-8')
-    with NamedTemporaryFile(dir=config_dir, delete=False) as staging:
+def save_settings(path, original, output):
+    backup = path.with_name(path.name + '.before-multiproxy-vision.bak')
+    with NamedTemporaryFile(dir=path.parent, delete=False) as staging:
         temporary = Path(staging.name)
     try:
         temporary.write_bytes(output)
@@ -79,7 +62,44 @@ def configure(config_dir, port, provider_id=None, apply=False):
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
-    return f'Configured {path.name}. Original backup: {backup.name}', provider
+
+
+def configure(config_dir, port, provider_id=None, apply=False, *, providers_path=None, create_provider=False):
+    import yaml
+
+    path = config_dir / 'OpenRouter.yaml'
+    providers_path = providers_path or config_dir / 'Providers.yaml'
+    original = path.read_bytes()
+    original_providers = providers_path.read_bytes()
+    try:
+        config = yaml.safe_load(original)
+        doc = yaml.safe_load(original_providers)
+        providers = doc['providers']
+        if not isinstance(providers, list):
+            raise TypeError('providers')
+        try:
+            provider = select_provider(providers, port, provider_id)
+        except ValueError:
+            provider = 'efficient-multiproxy-vision'
+            candidate = dict(id=provider, name='MultiProxy Vision', endpoint=f'http://127.0.0.1:{port}/v1/chat/completions',
+                             api_key='', api_style='chat', builtin=False)
+            if not create_provider or provider_id or any(isinstance(row, dict) and row.get('id') == provider for row in providers):
+                raise
+            select_provider([*providers, candidate], port, None)  # Reject ambiguous existing providers.
+            doc = {**doc, 'providers': [*providers, candidate]}
+        assign_vision(config, provider)
+        if not apply:
+            return 'Preview only. Use --apply to write the two assignments.', provider
+        pending = [(file, data, yaml.safe_dump(new, sort_keys=False, allow_unicode=True).encode('utf-8'))
+                   for file, data, new in ((providers_path, original_providers, doc), (path, original, config))
+                   if new != yaml.safe_load(data)]
+    except (TypeError, KeyError, yaml.YAMLError) as error:
+        raise ValueError('Could not read the expected SkyrimNet settings structure') from error
+    if not pending:
+        return 'Already configured; no files written.', provider
+    for file, data, output in pending:
+        save_settings(file, data, output)
+    return 'Vision configured. Backups saved beside the changed settings files.', provider
 
 
 def main(argv=None):
