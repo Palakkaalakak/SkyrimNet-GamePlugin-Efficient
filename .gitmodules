@@ -1,0 +1,3 @@
+[submodule "vendor/multiproxy"]
+	path = vendor/multiproxy
+	url = https://github.com/awesmdiver/skyrimnet-multiproxy.git

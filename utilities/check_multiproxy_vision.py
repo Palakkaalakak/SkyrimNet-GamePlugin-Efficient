@@ -18,7 +18,7 @@ def check(port, expected, opener=None):
     for job in ('vision', 'vision_quality'):
         request = Request(f'http://127.0.0.1:{port}/config/routing/test',
                           data=json.dumps({'job': job}).encode(),
-                          headers={'Content-Type': 'application/json'})
+                          headers={'Content-Type': 'application/json', 'X-MultiProxy': '1'})
         try:
             with opener.open(request, timeout=180) as response:
                 data = json.load(response)

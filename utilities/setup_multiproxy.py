@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
+from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
 import webbrowser
 
@@ -18,6 +20,9 @@ else:
     from check_multiproxy_vision import NoRedirect
 
 PLUGIN = Path('SKSE/Plugins/SkyrimNet')
+CLAUDE_TASKS = frozenset({'dialogue', 'vision', 'vision_quality'})
+CLAUDE_CARD = '/#setup/claude'
+INSTALLER = Path('EfficientPrompts-Tools/MultiProxy/MultiProxy-Setup-5.1.0.exe')
 
 
 def instance_roots(mod, appdata):
@@ -79,11 +84,110 @@ def active_configs(mod, candidates):
     if len(matches) == 1:
         return matches[0]
     if matches:
-        raise ValueError('Multiple active MO2 instances match. Drop the intended MO2 instance folder onto Setup MultiProxy.cmd.')
-    raise ValueError('No active SkyrimNet settings found. Enable this mod, launch Skyrim through MO2 once, exit, then retry. For a portable MO2 instance with a separate mods folder, drop its instance folder onto Setup MultiProxy.cmd.')
+        raise ValueError('Multiple active MO2 instances match. Drop the intended MO2 instance folder onto this setup launcher.')
+    raise ValueError('No active SkyrimNet settings found. Enable this mod, launch Skyrim through MO2 once, exit, then retry. For a portable MO2 instance with a separate mods folder, drop its instance folder onto this setup launcher.')
 
 
-def setup(mod, roots, port=8000, opener=None):
+def proxy_json(opener, base_url, path, payload=None, *, timeout=15):
+    request = base_url + path
+    if payload is not None:
+        request = Request(request, data=json.dumps(payload).encode(),
+                          headers={'Content-Type': 'application/json', 'X-MultiProxy': '1'})
+    with opener.open(request, timeout=timeout) as response:
+        data = json.load(response)
+    if not isinstance(data, dict):
+        raise ValueError(f'Unexpected reply from MultiProxy at {path}.')
+    return data
+
+
+def check_proxy(opener, base_url):
+    summary = proxy_json(opener, base_url, '/config/welcome/setup')
+    if summary.get('status') not in ('found', 'not-found', 'several', 'unreadable'):
+        raise ValueError('The local server did not return MultiProxy settings.')
+
+
+def start_proxy(mod, opener, base_url):
+    try:
+        check_proxy(opener, base_url)
+        return
+    except URLError as error:
+        if isinstance(error, HTTPError) or not isinstance(error.reason, ConnectionRefusedError):
+            raise
+    if os.name != 'nt' or not (mod / INSTALLER).is_file():
+        raise ValueError(f'Start MultiProxy at {base_url}, then try again.')
+    installed = (Path(os.environ['LOCALAPPDATA']) / 'Programs' / 'SkyrimNet MultiProxy'
+                 / 'SkyrimNet MultiProxy.exe')
+    if installed.is_file():
+        subprocess.Popen([str(installed)], cwd=installed.parent)
+    else:
+        print('Opening the bundled MultiProxy installer. Finish installation to continue.', flush=True)
+        subprocess.run([str(mod / INSTALLER)], check=True)
+    deadline = time.monotonic() + 40
+    while time.monotonic() < deadline:
+        try:
+            check_proxy(opener, base_url)
+            return
+        except URLError as error:
+            if isinstance(error, HTTPError) or not isinstance(error.reason, ConnectionRefusedError):
+                raise
+            time.sleep(1)
+    raise ValueError(f'MultiProxy did not start at {base_url}. Open it from Start and check its port.')
+
+
+def claude_ready(opener, base_url):
+    return proxy_json(opener, base_url, '/health').get('auth_cached') is True
+
+
+def claude_route_plan(view):
+    tasks = view.get('tasks')
+    if not isinstance(tasks, list):
+        raise ValueError('Expected the MultiProxy 5.1.0 routing map.')
+    covered, plan = set(), []
+    for row in tasks:
+        if not isinstance(row, dict) or not isinstance(row.get('keys'), list) or not all(
+                isinstance(key, str) for key in row['keys']):
+            raise ValueError('Unexpected task entry in the MultiProxy routing map.')
+        keys = set(row['keys'])
+        if not keys & CLAUDE_TASKS:
+            continue
+        if keys - CLAUDE_TASKS:
+            raise ValueError(f'MultiProxy groups {", ".join(sorted(keys))} together. '
+                             'Separate those tasks with named routes in MultiProxy Routing before retrying.')
+        if (covered & keys or row.get('id') not in keys or not isinstance(row.get('version'), str)
+                or not row['version'] or not isinstance(row.get('savedAis'), list)):
+            raise ValueError('Unexpected Claude task entry in the MultiProxy routing map.')
+        covered.update(keys)
+        plan.append((keys, row))
+    if missing := CLAUDE_TASKS - covered:
+        raise ValueError(f'MultiProxy did not find {", ".join(sorted(missing))}. '
+                         'Check that the registered SkyrimNet folder contains the active OpenRouter.yaml.')
+    return plan
+
+
+def configure_claude_routes(opener, base_url):
+    if not claude_ready(opener, base_url):
+        raise ValueError('Connect Claude in MultiProxy first, then retry setup.')
+    models = proxy_json(opener, base_url, '/config/claude-models', timeout=40).get('models')
+    model = next((row[0] for row in (models if isinstance(models, list) else [])
+                  if isinstance(row, list) and row and isinstance(row[0], str)
+                  and re.fullmatch(r'claude-sonnet-[a-z0-9-]+', row[0])), None)
+    if model is None:
+        raise ValueError('MultiProxy did not list a Claude Sonnet model.')
+    # Preflight every group before touching any routes. The server checks each save's version.
+    plan = claude_route_plan(proxy_json(opener, base_url, '/config/routing/live', timeout=40))
+    for keys, row in plan:
+        if row['savedAis'] == [model]:
+            continue
+        reply = proxy_json(opener, base_url, '/config/routing/task', {
+            'task': row['id'], 'version': row['version'], 'ais': [model], 'how': 'order',
+        }, timeout=40)
+        if not any(saved_keys == keys and saved['savedAis'] == [model]
+                   for saved_keys, saved in claude_route_plan(reply)):
+            raise ValueError(f'MultiProxy did not confirm the route for {row["id"]}.')
+    return model
+
+
+def setup(mod, roots, port=8000, opener=None, *, claude=False, interactive=False):
     if not (mod / 'SkyrimNet.esp').is_file() or not (mod / 'SKSE/Plugins/SkyrimNet.dll').is_file():
         raise ValueError('Run Setup from the installed full SkyrimNet Efficient mod, not from the ZIP.')
     configs = active_configs(mod, roots)
@@ -91,22 +195,33 @@ def setup(mod, roots, port=8000, opener=None):
     provider_file = configs['Providers.yaml']
     opener = opener or build_opener(ProxyHandler({}), NoRedirect())
     base_url = f'http://127.0.0.1:{port}'
-    with opener.open(base_url + '/config/welcome/setup', timeout=5) as response:
-        summary = json.load(response)
-    if not isinstance(summary, dict) or summary.get('status') not in ('found', 'not-found', 'several', 'unreadable'):
-        raise ValueError('The local server did not return MultiProxy settings.')
-    configure(config.parent, port, providers_path=provider_file, create_provider=True)
+    options = dict(providers_path=provider_file, create_provider=True, dialogue=claude)
+    configure(config.parent, port, **options)
+    if interactive:
+        start_proxy(mod, opener, base_url)
+    else:
+        check_proxy(opener, base_url)
+    if claude and interactive and not claude_ready(opener, base_url):
+        webbrowser.open(base_url + CLAUDE_CARD)
+        input('Connect Claude on the page that opened, then return here and press Enter. ')
+    if claude and not claude_ready(opener, base_url):
+        raise ValueError(f'Claude is not connected. Open {base_url + CLAUDE_CARD} and retry when ready.')
     target = config.parent.parent
-    request = Request(base_url + '/config/skyrimnet-folder', data=json.dumps({'path': str(target)}).encode(),
-                      headers={'Content-Type': 'application/json'})
-    with opener.open(request, timeout=5) as response:
-        result = json.load(response)
-    if not isinstance(result, dict) or result.get('ok') is not True:
+    result = proxy_json(opener, base_url, '/config/skyrimnet-folder', {'path': str(target)})
+    if result.get('ok') is not True:
         raise ValueError('MultiProxy did not accept the discovered SkyrimNet folder. Update MultiProxy and retry.')
-    message, _ = configure(config.parent, port, apply=True, providers_path=provider_file, create_provider=True)
+    if claude:
+        try:
+            model = configure_claude_routes(opener, base_url)
+        except (OSError, ValueError) as error:
+            print('SkyrimNet YAML was not changed. If a later route save failed, earlier MultiProxy saves may remain.',
+                  file=sys.stderr)
+            raise
+        print(f'Claude route: {model} (dialogue and both image tasks; no backup models assigned in those flows).')
+    message, _ = configure(config.parent, port, apply=True, **options)
     print(f'MultiProxy now sees: {target}\n{message}')
     if provider_file.parent != config.parent:
-        print('MO2 splits the settings across mods. SkyrimNet can read both; MultiProxy only reads provider details from the registered folder.')
+        print('MO2 splits the settings across mods. SkyrimNet reads both; MultiProxy only reads provider details from the registered folder.')
     return base_url
 
 
@@ -114,6 +229,7 @@ def main():
     mod = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('instance', type=Path, nargs='?')
+    parser.add_argument('--claude', action='store_true')
     parser.add_argument('--port', type=int, default=8000)
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
@@ -126,12 +242,25 @@ def main():
             if any(f'"{name}.exe"' in running for name in ('skyrimse', 'skyrimvr', 'skyrim')):
                 raise ValueError('Close Skyrim before running setup.')
         roots = [args.instance] if args.instance else instance_roots(mod, os.getenv('LOCALAPPDATA'))
-        url = setup(mod, roots, args.port)
-        print('SkyrimNet now uses MultiProxy for both vision slots. If a vision route is empty, choose a model in MultiProxy Routing.')
-        webbrowser.open(url)
+        if args.claude:
+            print('SkyrimNet Efficient | Claude setup\n'
+                  'This replaces the dialogue and two vision flows, including their saved backup models.\n'
+                  'Other explicit tasks are left alone. Tasks using SkyrimNet’s default may follow dialogue.')
+            if input('Apply these settings? [Y/n] ').strip().lower() not in ('', 'y', 'yes'):
+                print('Cancelled; no settings changed.')
+                return 0
+        url = setup(mod, roots, args.port, claude=args.claude, interactive=True)
+        if args.claude:
+            print('Ready to try in Skyrim. Keep MultiProxy running. No inference test was sent.')
+        else:
+            print('Vision aliases are set. Choose an image-capable model for any empty route in MultiProxy.')
+            webbrowser.open(url + '/#routing')
         return 0
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        print(f'Setup stopped: {error}\nMake sure MultiProxy is running and Skyrim is closed.', file=sys.stderr)
+    except HTTPError as error:
+        print(f'Setup stopped: HTTP {error.code} at {error.url}. Check that this is MultiProxy 5.1.0.', file=sys.stderr)
+        return 1
+    except (OSError, ValueError, EOFError, subprocess.SubprocessError) as error:
+        print(f'Setup stopped: {error}', file=sys.stderr)
         return 1
 
 

@@ -1,4 +1,4 @@
-"""Package the MO2 prompt overlay, optionally including the pinned official runtime."""
+"""Package the MO2 prompt overlay, optionally including SkyrimNet and MultiProxy."""
 
 import argparse
 from hashlib import sha256
@@ -28,6 +28,9 @@ PROMPTS = (
 
 RUNTIME_SHA256 = '1ec066fb61ba5e8c73e29e048cd07c26850f74585e3a116005135b31b8004890'
 YAML_SHA256 = '79005a0d97d5ddabfeeea4cf676af11e647e41d81c9a7722a193022accdb6b7c'
+PROXY_INSTALLER_SHA256 = 'a7d5103570c541c57b2e6719bdc80abbf8deacfab43687a6953844563c41e475'
+PROXY_COMPANION_SHA256 = '6500939f40671dfdefc4b07eb80b1a9632617430e5c4f9f49318eef4ab06b73b'
+PROXY_TOOLS = 'EfficientPrompts-Tools/MultiProxy/'
 
 
 def portable_setup(runtime, yaml_wheel):
@@ -43,11 +46,30 @@ def portable_setup(runtime, yaml_wheel):
     result['EfficientPrompts-Tools/setup_multiproxy.py'] = (ROOT / 'utilities/setup_multiproxy.py').read_bytes()
     result['SKSE/Plugins/SkyrimNet/config/Efficient-discovery.txt'] = (
         b'This file lets MultiProxy identify the mod directory before the game initializes settings.\r\n'
-        b'Run Setup MultiProxy.cmd after the first launch to register the active settings location.\r\n')
+        b'Run the setup launcher after the first launch to register the active settings location.\r\n')
     return result
 
 
-def build(output, version, upstream=None, runtime=None, yaml_wheel=None):
+def multiproxy_bundle(installer, companion):
+    for source, expected in ((installer, PROXY_INSTALLER_SHA256), (companion, PROXY_COMPANION_SHA256)):
+        if sha256(source.read_bytes()).hexdigest() != expected:
+            raise ValueError(f'Unexpected MultiProxy 5.1.0 digest: {source.name}')
+    files = {PROXY_TOOLS + 'MultiProxy-Setup-5.1.0.exe': installer.read_bytes()}
+    with ZipFile(companion) as package:
+        for item in package.infolist():
+            name = item.filename.replace('\\', '/')
+            if not name.endswith('/'):
+                files[name] = package.read(item)
+    for name in ('LICENSE', 'THIRD-PARTY-NOTICES.md'):
+        source = ROOT / 'vendor/multiproxy' / name
+        if not source.is_file():
+            raise ValueError('Run git submodule update --init to include MultiProxy license notices.')
+        files[PROXY_TOOLS + name] = source.read_bytes()
+    return files
+
+
+def build(output, version, upstream=None, runtime=None, yaml_wheel=None,
+          proxy_installer=None, proxy_companion=None):
     manifest = {
         'id': PACK_ID, 'type': 'bundle', 'title': 'Efficient Prompts for SkyrimNet',
         'tagline': 'Smaller versions of selected SkyrimNet prompts',
@@ -66,6 +88,12 @@ def build(output, version, upstream=None, runtime=None, yaml_wheel=None):
         if runtime is None or yaml_wheel is None:
             raise ValueError('Both --runtime and --yaml-wheel are required for portable setup')
         files.update(portable_setup(runtime, yaml_wheel))
+    if proxy_installer is not None or proxy_companion is not None:
+        if any(item is None for item in (upstream, runtime, yaml_wheel, proxy_installer, proxy_companion)):
+            raise ValueError('The combined archive needs --upstream, --runtime, --yaml-wheel, --proxy-installer and --proxy-companion')
+        files.update(multiproxy_bundle(proxy_installer, proxy_companion))
+        launcher = files.pop('Setup MultiProxy.cmd')
+        files['Setup Claude.cmd'] = launcher.replace(b' %*\r\n', b' --claude %*\r\n')
     # Fixed timestamps and explicit members keep the archive deterministic and exclude working files.
     if upstream is not None:
         digest = sha256()
@@ -100,12 +128,15 @@ def main():
     parser.add_argument('--upstream', type=Path, help='Include the original official SkyrimNet-1.4.2-rc1.zip')
     parser.add_argument('--runtime', type=Path, help='Pinned Windows CPython 3.13.11 embeddable ZIP')
     parser.add_argument('--yaml-wheel', type=Path, help='Pinned Windows PyYAML 6.0.3 CPython 3.13 wheel')
+    parser.add_argument('--proxy-installer', type=Path, help='Pinned MultiProxy-Setup-5.1.0.exe')
+    parser.add_argument('--proxy-companion', type=Path, help='Pinned SkyrimNetMultiProxy.zip from v5.1.0')
     parser.add_argument('--version', default='1.0.0')
     args = parser.parse_args()
     if not re.fullmatch(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', args.version):
         parser.error('--version must use MAJOR.MINOR.PATCH')
     try:
-        build(args.output, args.version, args.upstream, args.runtime, args.yaml_wheel)
+        build(args.output, args.version, args.upstream, args.runtime, args.yaml_wheel,
+              args.proxy_installer, args.proxy_companion)
     except (OSError, ValueError) as error:
         parser.exit(1, f'Build failed: {error}\n')
 

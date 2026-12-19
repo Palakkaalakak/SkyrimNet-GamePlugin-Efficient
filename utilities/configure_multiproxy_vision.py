@@ -31,21 +31,30 @@ def select_provider(providers, port, provider_id):
     return matches[0]
 
 
-def assign_vision(config, provider):
-    variants = config['openrouter']['variants']
+def assign_model(entry, model, provider, task):
+    if not isinstance(entry, dict):
+        raise ValueError(f'Expected a settings object for {task}')
+    entry = dict(entry)  # A YAML anchor may share the old object with another task.
+    params = entry.get('model_params') or []
+    if not isinstance(params, list) or (params and not isinstance(params[0], dict)):
+        raise ValueError(f'Unexpected model_params in {task}')
+    entry['model_name'] = model
+    entry['model_params'] = [{**(params[0] if params else {}), 'name': model, 'provider_id': provider}]
+    return entry
+
+
+def assign_vision(config, provider, *, dialogue=False):
+    block = config['openrouter']
+    variants = block['variants']
     if not isinstance(variants, dict):
         raise ValueError('Expected openrouter.variants in OpenRouter.yaml')
-    for variant, model in VISION_MODELS.items():
-        entry = variants.get(variant, {})
-        if not isinstance(entry, dict):
-            raise ValueError(f'Expected a settings object for {variant}')
-        entry = dict(entry)  # A YAML anchor may share the old object with another task.
-        params = entry.get('model_params') or []
-        if not isinstance(params, list) or (params and not isinstance(params[0], dict)):
-            raise ValueError(f'Unexpected model_params in {variant}')
-        entry['model_name'] = model
-        entry['model_params'] = [{**(params[0] if params else {}), 'name': model, 'provider_id': provider}]
-        variants[variant] = entry
+    updated = {variant: assign_model(variants.get(variant, {}), model, provider, variant)
+               for variant, model in VISION_MODELS.items()}
+    if dialogue:
+        config['openrouter'] = {**assign_model(block, 'multiproxy/dialogue', provider, 'dialogue'),
+                                'variants': {**variants, **updated}}
+    else:
+        variants.update(updated)
 
 
 def save_settings(path, original, output):
@@ -64,7 +73,7 @@ def save_settings(path, original, output):
         temporary.unlink(missing_ok=True)
 
 
-def configure(config_dir, port, provider_id=None, apply=False, *, providers_path=None, create_provider=False):
+def configure(config_dir, port, provider_id=None, apply=False, *, providers_path=None, create_provider=False, dialogue=False):
     import yaml
 
     path = config_dir / 'OpenRouter.yaml'
@@ -81,15 +90,15 @@ def configure(config_dir, port, provider_id=None, apply=False, *, providers_path
             provider = select_provider(providers, port, provider_id)
         except ValueError:
             provider = 'efficient-multiproxy-vision'
-            candidate = dict(id=provider, name='MultiProxy Vision', endpoint=f'http://127.0.0.1:{port}/v1/chat/completions',
+            candidate = dict(id=provider, name='MultiProxy', endpoint=f'http://127.0.0.1:{port}/v1/chat/completions',
                              api_key='', api_style='chat', builtin=False)
             if not create_provider or provider_id or any(isinstance(row, dict) and row.get('id') == provider for row in providers):
                 raise
             select_provider([*providers, candidate], port, None)  # Reject ambiguous existing providers.
             doc = {**doc, 'providers': [*providers, candidate]}
-        assign_vision(config, provider)
+        assign_vision(config, provider, dialogue=dialogue)
         if not apply:
-            return 'Preview only. Use --apply to write the two assignments.', provider
+            return 'Preview only. Use --apply to save the assignments.', provider
         pending = [(file, data, yaml.safe_dump(new, sort_keys=False, allow_unicode=True).encode('utf-8'))
                    for file, data, new in ((providers_path, original_providers, doc), (path, original, config))
                    if new != yaml.safe_load(data)]
@@ -99,7 +108,8 @@ def configure(config_dir, port, provider_id=None, apply=False, *, providers_path
         return 'Already configured; no files written.', provider
     for file, data, output in pending:
         save_settings(file, data, output)
-    return 'Vision configured. Backups saved beside the changed settings files.', provider
+    tasks = 'Dialogue and vision' if dialogue else 'Vision'
+    return f'{tasks} configured. Backups saved beside changed settings files.', provider
 
 
 def main(argv=None):
