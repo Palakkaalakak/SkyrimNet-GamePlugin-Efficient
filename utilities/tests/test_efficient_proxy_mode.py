@@ -34,3 +34,20 @@ class EfficientModeTests(unittest.TestCase):
         self.assertIn('async def efficient_provider_mode(', changed)
         self.assertIn('await call_jev_stand_in(model, req.state, questions, request_id, via=via, claude_only=True)', changed)
         ast.parse(changed)
+
+    def test_economy_never_selects_premium_and_uses_task_policy(self):
+        catalog = [{'id': 'claude-opus-5-5'}, {'id': 'claude-sonnet-4-6'},
+                   {'id': 'claude-fable-5-2'}, {'id': 'claude-haiku-4-5'}]
+        for task in ('vision', 'decisions', 'meta', 'universaltranslator', 'action_evaluation'):
+            self.assertEqual(mode.economy_model(task, catalog), 'claude-haiku-4-5')
+        for task in ('dialogue', 'memory', 'vision_quality', 'new-addon'):
+            self.assertEqual(mode.economy_model(task, catalog), 'claude-sonnet-4-6')
+        self.assertEqual(mode.economy_model('vision', catalog[:2]), 'claude-sonnet-4-6')
+        self.assertTrue(mode.economy_model('vision', catalog[:1]).startswith('claude-haiku-'))
+
+    def test_orange_dashboard_replaces_provider_wizard(self):
+        page = mode.vr_dashboard()
+        self.assertIn('<title>Claude for Skyrim VR</title>', page)
+        self.assertIn('--orange:', page)
+        self.assertIn('Enable other providers', page)
+        self.assertNotIn('Choose a provider', page)

@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 import subprocess
 import sys
 import shutil
@@ -11,7 +12,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 from utilities.check_multiproxy_vision import check
-from utilities.setup_multiproxy import PLUGIN, active_configs, configure_claude_routes, setup
+from utilities.setup_multiproxy import PLUGIN, PORTABLE, active_configs, configure_claude_routes, setup
 
 
 BASE = 'http://127.0.0.1:8000'
@@ -86,6 +87,28 @@ class MultiProxySetupTests(unittest.TestCase):
         result = subprocess.run(command, cwd=self.root, capture_output=True, text=True, check=True)
         self.assertIn('--port', result.stdout)
         self.assertEqual(result.stderr, '')
+
+    def test_vr_bootstrap_needs_no_auth_and_configures_winning_ini(self):
+        import yaml
+
+        program = self.mod / PORTABLE
+        program.mkdir(parents=True)
+        (program / 'multiproxy.py').touch()
+        ini = self.overwrite.parents[1] / 'SkyrimNetMultiProxy.ini'
+        ini.write_text('old ini')
+        proxy = RouteProxy(authenticated=False)
+        with patch('utilities.setup_multiproxy.start_portable', return_value=self.root):
+            setup(self.mod, [self.root], opener=proxy, claude=True, interactive=True)
+            setup(self.mod, [self.root], opener=proxy, claude=True, interactive=True)
+        block = yaml.safe_load(self.settings.read_text())['openrouter']
+        providers = yaml.safe_load(self.providers.read_text())['providers']
+        self.assertEqual(block['variants']['memory']['model_name'], 'multiproxy/memory')
+        self.assertEqual(block['variants']['vision_quality']['model_name'], 'multiproxy/vision-quality')
+        self.assertEqual(block['variants']['decisions']['model_params'][0]['provider_id'], 'efficient-claude-vr-decisions')
+        self.assertEqual([row['api_style'] for row in providers], ['chat', 'systemone'])
+        self.assertIn('ProxyScript=', ini.read_text(encoding='utf-16'))
+        self.assertEqual(ini.with_suffix('.ini.efficient.bak').read_text(), 'old ini')
+        self.assertTrue(all(path == '/config/skyrimnet-folder' for path, _ in proxy.writes))
 
     def test_registers_active_settings_and_preserves_shadowed_file(self):
         try:

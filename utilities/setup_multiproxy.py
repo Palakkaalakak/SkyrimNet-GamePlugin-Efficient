@@ -23,7 +23,7 @@ else:
 
 PLUGIN = Path('SKSE/Plugins/SkyrimNet')
 CLAUDE_TASKS = frozenset({'dialogue', 'vision', 'vision_quality'})
-CLAUDE_CARD = '/#setup/claude'
+CLAUDE_CARD = '/'
 PORTABLE = Path('EfficientPrompts-Tools/MultiProxy')
 INSTALLER = Path('EfficientPrompts-Tools/MultiProxy/MultiProxy-Setup-5.1.0.exe')
 
@@ -83,12 +83,16 @@ def active_configs(mod, candidates):
             paths = (origin / suffix / PLUGIN / 'config' / name for origin in sources for suffix in ('', 'Data'))
             found[name] = next((p for p in paths if p.is_file()), None)
         if all(found.values()):
+            found['companion_ini'] = next((origin / suffix / 'SKSE/Plugins/SkyrimNetMultiProxy.ini'
+                                           for origin in sources for suffix in ('', 'Data')
+                                           if (origin / suffix / 'SKSE/Plugins/SkyrimNetMultiProxy.ini').is_file()),
+                                          mod / 'SKSE/Plugins/SkyrimNetMultiProxy.ini')
             matches.append(found)
     if len(matches) == 1:
         return matches[0]
     if matches:
-        raise ValueError('Multiple active MO2 instances match. Drop the intended MO2 instance folder onto this setup launcher.')
-    raise ValueError('No active SkyrimNet settings found. Enable this mod, launch Skyrim through MO2 once, exit, then retry. For a portable MO2 instance with a separate mods folder, drop its instance folder onto this setup launcher.')
+        raise ValueError('Multiple active MO2 instances match. Drop the intended MO2 instance folder onto Start Claude for Skyrim VR.cmd.')
+    raise ValueError('No active SkyrimNet settings found. Enable this mod, launch Skyrim through MO2 once, exit, then retry. For a portable MO2 instance with a separate mods folder, drop its instance folder onto Start Claude for Skyrim VR.cmd.')
 
 
 def proxy_json(opener, base_url, path, payload=None, *, timeout=15):
@@ -140,7 +144,7 @@ def start_portable(mod, opener, base_url, port):
         if (data.get('efficient_provider_mode') not in ('claude', 'all')
                 or Path(data.get('proxy_path') or '').resolve() != script.resolve()):
             raise ValueError('Another proxy is using this port. Quit the older MultiProxy from its tray icon '
-                             'and turn off its Start with Windows option, then run Setup Claude again.')
+                             'and turn off its Start with Windows option, then open Start Claude for Skyrim VR.cmd again.')
         return True
 
     running = ready()
@@ -159,9 +163,9 @@ def start_portable(mod, opener, base_url, port):
     raise ValueError(f'Portable MultiProxy did not start. See {settings / "efficient-start.log"}.')
 
 
-def configure_companion(mod, settings, port):
+def configure_companion(mod, settings, port, file=None):
     program = mod / PORTABLE
-    file = mod / 'SKSE/Plugins/SkyrimNetMultiProxy.ini'
+    file = file or mod / 'SKSE/Plugins/SkyrimNetMultiProxy.ini'
     if file.exists() and not file.with_suffix('.ini.efficient.bak').exists():
         file.with_suffix('.ini.efficient.bak').write_bytes(file.read_bytes())
     text = (f'[General]\r\nPythonExe={program / "python/python.exe"}\r\n'
@@ -258,9 +262,9 @@ def setup(mod, roots, port=8000, opener=None, *, claude=False, interactive=False
     provider_file = configs['Providers.yaml']
     opener = opener or build_opener(ProxyHandler({}), NoRedirect())
     base_url = f'http://127.0.0.1:{port}'
-    options = dict(providers_path=provider_file, create_provider=True, dialogue=claude)
-    configure(config.parent, port, **options)
     portable = (mod / PORTABLE / 'multiproxy.py').is_file()
+    options = dict(providers_path=provider_file, create_provider=True, dialogue=claude, vr=claude and portable)
+    configure(config.parent, port, **options)
     settings = None
     if interactive and portable:
         settings = start_portable(mod, opener, base_url, port)
@@ -268,11 +272,11 @@ def setup(mod, roots, port=8000, opener=None, *, claude=False, interactive=False
         start_proxy(mod, opener, base_url)
     else:
         check_proxy(opener, base_url)
-    if claude and interactive and not claude_ready(opener, base_url):
+    if claude and not portable and interactive and not claude_ready(opener, base_url):
         print(f'Claude dashboard: {base_url + CLAUDE_CARD}')
         webbrowser.open(base_url + CLAUDE_CARD)
         input('Connect Claude on the page that opened, then return here and press Enter. ')
-    if claude and not claude_ready(opener, base_url):
+    if claude and not portable and not claude_ready(opener, base_url):
         raise ValueError(f'Claude is not connected. Open {base_url + CLAUDE_CARD} and retry when ready.')
     target = config.parent.parent
     result = proxy_json(opener, base_url, '/config/skyrimnet-folder', {'path': str(target)})
@@ -288,8 +292,8 @@ def setup(mod, roots, port=8000, opener=None, *, claude=False, interactive=False
         print(f'Claude route: {model} (dialogue and both image tasks; no backup models assigned in those flows).')
     message, _ = configure(config.parent, port, apply=True, **options)
     if settings is not None:
-        configure_companion(mod, settings, port)
-    print(f'MultiProxy now sees: {target}\n{message}')
+        configure_companion(mod, settings, port, configs['companion_ini'])
+    print(f'SkyrimNet folder detected: {target}' if portable else message)
     if provider_file.parent != config.parent:
         print('MO2 splits the settings across mods. SkyrimNet reads both; MultiProxy only reads provider details from the registered folder.')
     return base_url
@@ -313,15 +317,11 @@ def main():
                 raise ValueError('Close Skyrim before running setup.')
         roots = [args.instance] if args.instance else instance_roots(mod, os.getenv('LOCALAPPDATA'))
         if args.claude:
-            print('SkyrimNet Efficient | Claude setup\n'
-                  'Connects the SkyrimNet default and both vision modes. Explicit auxiliary settings stay intact.')
-            if input('Apply these settings? [Y/n] ').strip().lower() not in ('', 'y', 'yes'):
-                print('Cancelled; no settings changed.')
-                return 0
+            print('Claude for Skyrim VR · Finding your SkyrimNet profile…', flush=True)
         url = setup(mod, roots, args.port, claude=args.claude, interactive=True)
         if args.claude:
-            print('Ready to try in Skyrim. No inference test was sent.')
-            print(f'Claude dashboard: {url + CLAUDE_CARD}')
+            print(f'Claude for Skyrim VR: {url + CLAUDE_CARD}')
+            webbrowser.open(url + CLAUDE_CARD)
         else:
             print('Vision aliases are set. Choose an image-capable model for any empty route in MultiProxy.')
             webbrowser.open(url + '/#routing')

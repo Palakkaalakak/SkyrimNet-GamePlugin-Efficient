@@ -129,9 +129,10 @@ def portable_proxy(companion, runtime, wheels, work):
     result[PROXY_TOOLS + 'mod/SkyrimNetMultiProxy.zip'] = companion.read_bytes()
     launcher = (ROOT / 'utilities/Setup MultiProxy.cmd').read_text()
     launcher = launcher.replace(r'runtime\python.exe', r'MultiProxy\python\python.exe').replace(' %*\n', ' --claude %*\n')
-    result['Setup Claude.cmd'] = launcher.replace('\n', '\r\n').encode()
+    launcher = launcher.replace('\npause\n', '\nif not \"%setup_status%\"==\"0\" pause\n')
+    result['Start Claude for Skyrim VR.cmd'] = launcher.replace('\n', '\r\n').encode()
     result['EfficientPrompts-Tools/setup_multiproxy.py'] = (ROOT / 'utilities/setup_multiproxy.py').read_bytes()
-    result['SKSE/Plugins/SkyrimNet/config/Efficient-discovery.txt'] = b'Run Setup Claude.cmd to link the active settings.\r\n'
+    result['SKSE/Plugins/SkyrimNet/config/Efficient-discovery.txt'] = b'Claude for Skyrim VR automatically links the active MO2 settings.\r\n'
     return result
 
 

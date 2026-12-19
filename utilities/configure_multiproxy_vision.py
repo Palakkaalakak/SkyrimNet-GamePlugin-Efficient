@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import re
 from pathlib import Path
 import sys
 from tempfile import NamedTemporaryFile
@@ -57,6 +58,28 @@ def assign_vision(config, provider, *, dialogue=False):
         variants.update(updated)
 
 
+def assign_vr(config, provider, decisions):
+    assign_vision(config, provider, dialogue=True)
+    variants = config['openrouter']['variants']
+    for task, entry in list(variants.items()):
+        if task.casefold() == 'decisions':
+            variants[task] = assign_model(entry, 'multiproxy/decisions', decisions, task)
+        elif re.fullmatch(r'[A-Za-z0-9_-]+', task) and isinstance(entry, dict):
+            alias = 'multiproxy/' + task.lower() if task not in VISION_MODELS else VISION_MODELS[task]
+            variants[task] = assign_model(entry, alias, provider, task)
+    if not any(task.casefold() == 'decisions' for task in variants):
+        variants['decisions'] = assign_model({}, 'multiproxy/decisions', decisions, 'decisions')
+
+
+def vr_providers(providers, port):
+    specs = [('efficient-claude-vr', 'Claude for Skyrim VR', 'chat', '/v1/chat/completions'),
+             ('efficient-claude-vr-decisions', 'Claude for Skyrim VR Decisions', 'systemone', '/v1/systemone')]
+    ids = {spec[0] for spec in specs}
+    return [row for row in providers if not isinstance(row, dict) or row.get('id') not in ids] + [
+        dict(id=key, name=name, endpoint=f'http://127.0.0.1:{port}{path}', api_key='', api_style=style, builtin=False)
+        for key, name, style, path in specs]
+
+
 def save_settings(path, original, output):
     backup = path.with_name(path.name + '.before-multiproxy-vision.bak')
     with NamedTemporaryFile(dir=path.parent, delete=False) as staging:
@@ -73,7 +96,7 @@ def save_settings(path, original, output):
         temporary.unlink(missing_ok=True)
 
 
-def configure(config_dir, port, provider_id=None, apply=False, *, providers_path=None, create_provider=False, dialogue=False):
+def configure(config_dir, port, provider_id=None, apply=False, *, providers_path=None, create_provider=False, dialogue=False, vr=False):
     import yaml
 
     path = config_dir / 'OpenRouter.yaml'
@@ -86,17 +109,22 @@ def configure(config_dir, port, provider_id=None, apply=False, *, providers_path
         providers = doc['providers']
         if not isinstance(providers, list):
             raise TypeError('providers')
-        try:
-            provider = select_provider(providers, port, provider_id)
-        except ValueError:
-            provider = 'efficient-multiproxy-vision'
-            candidate = dict(id=provider, name='MultiProxy', endpoint=f'http://127.0.0.1:{port}/v1/chat/completions',
-                             api_key='', api_style='chat', builtin=False)
-            if not create_provider or provider_id or any(isinstance(row, dict) and row.get('id') == provider for row in providers):
-                raise
-            select_provider([*providers, candidate], port, None)  # Reject ambiguous existing providers.
-            doc = {**doc, 'providers': [*providers, candidate]}
-        assign_vision(config, provider, dialogue=dialogue)
+        if vr:
+            provider = 'efficient-claude-vr'
+            doc = {**doc, 'providers': vr_providers(providers, port)}
+            assign_vr(config, provider, 'efficient-claude-vr-decisions')
+        else:
+            try:
+                provider = select_provider(providers, port, provider_id)
+            except ValueError:
+                provider = 'efficient-multiproxy-vision'
+                candidate = dict(id=provider, name='MultiProxy', endpoint=f'http://127.0.0.1:{port}/v1/chat/completions',
+                                 api_key='', api_style='chat', builtin=False)
+                if not create_provider or provider_id or any(isinstance(row, dict) and row.get('id') == provider for row in providers):
+                    raise
+                select_provider([*providers, candidate], port, None)  # Reject ambiguous existing providers.
+                doc = {**doc, 'providers': [*providers, candidate]}
+            assign_vision(config, provider, dialogue=dialogue)
         if not apply:
             return 'Preview only. Use --apply to save the assignments.', provider
         pending = [(file, data, yaml.safe_dump(new, sort_keys=False, allow_unicode=True).encode('utf-8'))
