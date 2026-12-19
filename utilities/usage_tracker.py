@@ -7,7 +7,7 @@ import sqlite3
 import sys
 from collections import defaultdict
 from contextlib import closing
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -16,7 +16,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 ACTIVITY_URL = 'https://openrouter.ai/api/v1/activity'
 UNKNOWN = '(unattributed)'
-METRICS = ('requests', 'input', 'output', 'cached', 'reasoning', 'charge', 'byok')
+METRICS = ('requests', 'input', 'output', 'cached', 'reasoning', 'charge', 'byok', 'cache_write')
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -85,7 +85,7 @@ def normalized(row, provider_snapshot=False):
             raise ValueError('OpenRouter activity row is missing required usage metrics')
         if model == UNKNOWN:
             raise ValueError('OpenRouter activity row is missing its model')
-        return (identity, day, *dimensions, 'USD', *metrics)
+        return (identity, day, *dimensions, 'USD', *metrics, None)
 
     identity = label(row.get('id'), 'id')
     source = label(row.get('provider'), 'provider', UNKNOWN)
@@ -94,16 +94,18 @@ def normalized(row, provider_snapshot=False):
     charge = amount(row, 'cost', currency=True)
     unit = label(row.get('unit'), 'unit') if charge is not None else 'unknown'
     metrics = [amount(row, field) for field in ('input_tokens', 'output_tokens', 'cached_tokens', 'reasoning_tokens')]
-    return (identity, day, *dimensions, unit, 1, *metrics, charge, None)
+    return (identity, day, *dimensions, unit, 1, *metrics, charge, None, amount(row, 'cache_write_tokens'))
 
 
 SCHEMA = '''CREATE TABLE IF NOT EXISTS usage (
     scope TEXT, id TEXT, day TEXT, dataset TEXT, provider TEXT, model TEXT,
     variant TEXT, prompt TEXT, unit TEXT, requests INTEGER, input INTEGER,
-    output INTEGER, cached INTEGER, reasoning INTEGER, charge TEXT, byok TEXT,
+    output INTEGER, cached INTEGER, reasoning INTEGER, charge TEXT, byok TEXT, cache_write INTEGER,
     PRIMARY KEY (scope, id)
 )'''
-UPSERT = 'INSERT OR REPLACE INTO usage VALUES (' + ','.join(['?'] * 16) + ')'
+UPSERT = '''INSERT OR REPLACE INTO usage
+    (scope, id, day, dataset, provider, model, variant, prompt, unit, requests, input, output, cached, reasoning, charge, byok, cache_write)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'''
 
 
 def capture_rows(paths):
@@ -115,6 +117,54 @@ def capture_rows(paths):
                         yield normalized(json.loads(line, parse_float=Decimal))
                     except ValueError as error:
                         raise ValueError(f'{path.name}:{n}: {error}') from None
+
+
+def multiproxy_path(explicit):
+    if explicit is not None:
+        return explicit.resolve()
+    settings = os.environ.get('MULTIPROXY_SETTINGS_DIR', '').strip()
+    if settings:
+        return (Path(settings) / 'speed_history.db').resolve()
+    raise ValueError('Pass the MultiProxy speed_history.db path or set MULTIPROXY_SETTINGS_DIR')
+
+
+def multiproxy_rows(path, subscription_only=False):
+    # No server calls, credentials, raw prompts, request log files, or changes to the source.
+    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=5)) as db:
+        db.execute('PRAGMA query_only = ON')
+        columns = {row[1] for row in db.execute('PRAGMA table_info(speed_history)')}
+        required = {'ts', 'model', 'provider', 'tokens_in', 'out_tokens'}
+        if not required <= columns:
+            raise ValueError('No compatible MultiProxy speed_history table; use the MultiProxy 5.1+ settings database')
+        optional = ('job', 'task_kind', 'cost', 'cost_note', 'facts_json')
+        fields = ', '.join(name if name in columns else f'NULL AS {name}' for name in optional)
+        for rid, ts, model, provider, tin, tout, job, kind, cost, note, raw in db.execute(
+            f'SELECT rowid, ts, model, provider, tokens_in, out_tokens, {fields} FROM speed_history'
+        ):
+            try:
+                facts = json.loads(raw) if raw else {}
+            except (ValueError, TypeError):
+                facts = {}
+            facts = facts if isinstance(facts, dict) else {}
+            paid = facts.get('paid')
+            if subscription_only and paid != 'subscription':
+                continue
+            counters = facts.get('tokens')
+            counters = counters if isinstance(counters, dict) else {}
+            read = amount(counters, 'cache_read')
+            write = amount(counters, 'cache_write')
+            if provider == 'Claude' and tin is not None:
+                # Anthropic input_tokens excludes cache reads and writes. Other routes already include them.
+                tin += (read or 0) + (write or 0)
+            # No imputed API cost for a subscription. Accept only reported metered charges.
+            reported = Decimal(str(cost)) if cost is not None and note == 'reported by the AI' and paid != 'subscription' else None
+            day = datetime.fromtimestamp(ts, timezone.utc).date().isoformat()
+            dimensions = ('MultiProxy', label(provider or None, 'provider', UNKNOWN), label(model or None, 'model', UNKNOWN),
+                          label(job or kind or None, 'task', UNKNOWN), UNKNOWN)
+            metrics = dict(input_tokens=tin, output_tokens=tout)
+            yield (f'{rid}:{ts!r}', day, *dimensions, 'USD' if reported is not None else 'unknown', 1,
+                   amount(metrics, 'input_tokens'), amount(metrics, 'output_tokens'), read,
+                   amount(counters, 'reasoning'), amount({'cost': reported}, 'cost', currency=True), None, write)
 
 
 def report(db, args):
@@ -132,7 +182,7 @@ def report(db, args):
     only_unit = next(iter(units)) if len(units) == 1 else None
 
     # Grouping identifiers come exclusively from the CLI choices below.
-    rows = db.execute(f'''SELECT {args.group}, unit, requests, input, output, cached, reasoning, charge, byok
+    rows = db.execute(f'''SELECT {args.group}, unit, requests, input, output, cached, reasoning, charge, byok, cache_write
                          FROM usage WHERE scope = ? AND day BETWEEN ? AND ?''', (args.scope, from_day, to_day))
     bins = defaultdict(lambda: [(0, 0) for _ in METRICS])
     for group, unit, *values in rows:
@@ -143,7 +193,7 @@ def report(db, args):
             if value is None:
                 totals[i] = (total, missing + values[0])
             else:
-                totals[i] = (total + (Decimal(value) if i >= 5 else value), missing)
+                totals[i] = (total + (Decimal(value) if i in (5, 6) else value), missing)
     if not bins:
         print('No usage in this scope/date range.')
         return
@@ -164,7 +214,7 @@ def report(db, args):
     ordered = sorted(bins.items(), key=lambda item: (-score(item[1]), item[0]))
     for (group, unit), totals in ordered:
         print('\t'.join((group, unit, *(display(pair, totals[0][0]) for pair in totals))))
-    print('?: not reported; *: partial total. Cached and reasoning are breakdowns, not added to total tokens.', file=sys.stderr)
+    print('?: not reported; *: partial total. Cache reads, writes and reasoning are breakdowns, not added to total tokens.', file=sys.stderr)
 
 
 def parser():
@@ -178,6 +228,10 @@ def parser():
     capture = commands.add_parser('import', help='Import normalized per-attempt JSONL records')
     capture.add_argument('files', type=Path, nargs='+')
     capture.add_argument('--scope', required=True, help='Run label; use different scopes for before and after')
+    proxy = commands.add_parser('multiproxy', help='Import the existing MultiProxy speeds database read-only')
+    proxy.add_argument('history', type=Path, nargs='?', help='Path to speed_history.db')
+    proxy.add_argument('--scope', default='multiproxy')
+    proxy.add_argument('--subscription-only', action='store_true', help='Include only attempts marked subscription')
     view = commands.add_parser('report', help='Rank aggregated spend or token usage')
     view.add_argument('--scope', default='openrouter')
     view.add_argument('--group', choices=('model', 'provider', 'variant', 'prompt', 'day'), default='model')
@@ -191,14 +245,25 @@ def main(argv=None):
     args = parser().parse_args(argv)
     try:
         scope = label(args.scope, 'scope')
+        if args.command == 'multiproxy':
+            history = multiproxy_path(args.history)
+            if history == args.db.resolve() or (args.db.exists() and history.exists() and args.db.samefile(history)):
+                raise ValueError('Tracker --db must differ from the MultiProxy history source')
         with closing(sqlite3.connect(args.db)) as db, db:
             db.execute(SCHEMA)
+            if 'cache_write' not in {row[1] for row in db.execute('PRAGMA table_info(usage)')}:
+                db.execute('ALTER TABLE usage ADD COLUMN cache_write INTEGER')
             db.execute('CREATE TABLE IF NOT EXISTS scopes (name TEXT PRIMARY KEY, source TEXT NOT NULL)')
             binding = db.execute('SELECT source FROM scopes WHERE name = ?', (scope,)).fetchone()
             if args.command == 'report':
                 report(db, args)
                 return 0
-            source = 'request-capture' if args.command == 'import' else f'openrouter:{args.api_key_hash}'
+            if args.command == 'multiproxy':
+                source = f'multiproxy:{history}:{args.subscription_only}'
+            elif args.command == 'openrouter':
+                source = f'openrouter:{args.api_key_hash}'
+            else:
+                source = 'request-capture'
             if binding and binding[0] != source:
                 raise ValueError('Scope already binds a different source; choose a new --scope to prevent double counting')
             db.execute('INSERT OR IGNORE INTO scopes VALUES (?, ?)', (scope, source))
@@ -207,6 +272,8 @@ def main(argv=None):
                 if not key:
                     raise ValueError('Set OPENROUTER_MANAGEMENT_KEY to a read-only management key')
                 rows = (normalized(row, provider_snapshot=True) for row in activity(key, args.api_key_hash, args.date))
+            elif args.command == 'multiproxy':
+                rows = multiproxy_rows(history, args.subscription_only)
             else:
                 rows = capture_rows(args.files)
             cursor = db.executemany(UPSERT, ((scope, *row) for row in rows))

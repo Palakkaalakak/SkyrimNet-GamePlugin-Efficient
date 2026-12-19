@@ -80,6 +80,31 @@ class UsageTrackerTests(unittest.TestCase):
         self.assertEqual(self.cli('import', str(self.file), '--scope', 'mixed')[0], 0)
         self.assertEqual(self.cli('report', '--scope', 'mixed', '--sort', 'charge')[0], 1)
 
+    def test_multiproxy_subscription_and_paid_fallback(self):
+        source = self.db.with_name('speed_history.db')
+        with contextlib.closing(sqlite3.connect(source)) as db, db:
+            db.execute('CREATE TABLE speed_history (ts REAL, model TEXT, provider TEXT, tokens_in INTEGER, '
+                       'out_tokens INTEGER, job TEXT, task_kind TEXT, cost REAL, cost_note TEXT, facts_json TEXT)')
+            db.executemany('INSERT INTO speed_history VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
+                (1766102400.0, 'sonnet', 'Claude', 100, 25, 'dialogue', 'chat', 0.04, 'reported by the AI',
+                 json.dumps(dict(paid='subscription', tokens=dict(cache_read=200, cache_write=50)))),
+                (1766102400.0, 'sonnet', 'Claude', None, None, 'dialogue', 'chat', None, None,
+                 json.dumps(dict(paid='subscription'))),
+                (1766102400.0, 'other', 'OpenRouter', 120, 15, 'dialogue', 'chat', 0.01, 'reported by the AI',
+                 json.dumps(dict(paid='pay', tokens=dict(cache_read=100, reasoning=5)))),
+            ])
+        snapshot = source.read_bytes()
+        for _ in range(2):
+            self.assertEqual(self.cli('multiproxy', str(source))[0], 0)
+        out = self.cli('report', '--scope', 'multiproxy', '--group', 'model')[1]
+        self.assertIn('sonnet\tUSD\t2\t350*\t25*\t200*\t?\t?\t?\t50*', out)
+        self.assertIn('other\tUSD\t1\t120\t15\t100\t5\t0.01', out)
+        self.assertEqual(self.cli('multiproxy', str(source), '--subscription-only', '--scope', 'sub')[0], 0)
+        out = self.cli('report', '--scope', 'sub', '--group', 'variant')[1]
+        self.assertIn('dialogue\tunknown\t2\t350*', out)
+        self.assertEqual(tracker.main(['--db', str(source), 'multiproxy', str(source)]), 1)
+        self.assertEqual(source.read_bytes(), snapshot)
+
     def test_invalid_dates_fail(self):
         with self.assertRaisesRegex(ValueError, 'YYYY-MM-DD'):
             tracker.iso_day('20261219')
