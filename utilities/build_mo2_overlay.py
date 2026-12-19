@@ -39,6 +39,7 @@ def build(output, version, upstream=None):
     files[f'{DEST}/LICENSE.txt'] = (ROOT / 'LICENSE').read_bytes()
     files['EfficientPrompts-Tools/usage_tracker.py'] = (ROOT / 'utilities/usage_tracker.py').read_bytes()
     files['EfficientPrompts-Tools/check_multiproxy_vision.py'] = (ROOT / 'utilities/check_multiproxy_vision.py').read_bytes()
+    files['EfficientPrompts-Tools/configure_multiproxy_vision.py'] = (ROOT / 'utilities/configure_multiproxy_vision.py').read_bytes()
     files['EfficientPrompts-Tools/README.md'] = (ROOT / 'docs/Agents.md').read_bytes()
     # Fixed timestamps and explicit members keep the archive deterministic and exclude working files.
     if upstream is not None:

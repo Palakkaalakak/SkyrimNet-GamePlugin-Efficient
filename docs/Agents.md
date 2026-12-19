@@ -84,7 +84,7 @@ Next test in an actual save before trimming more context: compare a normal actio
 
 ## MO2 and MultiProxy
 
-**Full ZIP (recommended):** Install `SkyrimNet-1.4.2-Efficient-1.1.0-MO2.zip` with MO2's **Install a new mod from an archive**. It includes the official SkyrimNet 1.4.2 runtime and dependencies shipped in the upstream ZIP, our prompt pack, and the tools. Back up your original SkyrimNet entry and settings first. Install under a new name and disable the original SkyrimNet entry and any old separate Efficient Prompts mod, so only one copy of the DLL and ESP is active. Prerequisites not included by upstream (such as SKSE) are still required. Keep MultiProxy installed separately.
+**Full ZIP (recommended):** Install `SkyrimNet-1.4.2-Efficient-1.2.0-MO2.zip` with MO2's **Install a new mod from an archive**. It includes the official SkyrimNet 1.4.2 runtime and dependencies shipped in the upstream ZIP, our prompt pack, and the tools. Back up your original SkyrimNet entry and settings first. Install under a new name and disable the original SkyrimNet entry and any old separate Efficient Prompts mod, so only one copy of the DLL and ESP is active. Prerequisites not included by upstream (such as SKSE) are still required. Keep MultiProxy installed separately.
 
 SkyrimNet discovers `palakkaalakak.efficient-prompts` in the Content Library under **External**. Personal edits and higher-priority content can still override its files. You can disable just the prompt pack in the Content Library without removing SkyrimNet. The older overlay-only release is for players who want to keep SkyrimNet installed as a separate MO2 entry.
 
@@ -108,3 +108,12 @@ Claude's reported cache reads and writes are added to input totals when the prox
 - Test **Vision** and **Vision - Quality** separately in MultiProxy **Routing** with a vision-capable route, then capture a new OmniSight scene in SkyrimNet. MultiProxy 5.1.0's Claude adapter can translate inline base64 JPEG/PNG/WebP/GIF into Anthropic image blocks (up to its 5 MiB per image check), but model lists may not advertise Claude's vision capability, and a passed conversion test does not prove the configured backend accepts the image. If SkyrimNet's picker cannot select the Claude route, choose an explicitly vision-capable model/provider for that variant. Do not change the dialogue model or relabel a text-only model as a workaround.
 
 **Local route check:** From `EfficientPrompts-Tools`, run `py check_multiproxy_vision.py --expect-model YOUR_MODEL_ID`. Drop `--expect-model` if the two routes intentionally use different models. It sends MultiProxy's test image through both saved routes, returns a nonzero exit code on failures, and catches unexpected fallback answers when an expected model is supplied. It may use provider quota. Follow it with a fresh in-game OmniSight capture to check SkyrimNet's end of the integration.
+
+**Connect SkyrimNet without selecting Claude in its picker:** First add MultiProxy as a loopback Chat Completions provider in SkyrimNet. In MultiProxy, set a vision-capable model for **Vision** and **Vision - Quality**, then run the route check above. Close Skyrim and, from `EfficientPrompts-Tools`, run:
+
+```powershell
+py -m pip install PyYAML
+py configure_multiproxy_vision.py "C:\path\to\SkyrimNet\config" --apply
+```
+
+Use the active MO2 file origin for `SKSE/Plugins/SkyrimNet/config/OpenRouter.yaml` (use MO2's **Data** tab to identify the winning file, which may be in Overwrite). The tool selects the existing MultiProxy provider and writes `multiproxy/vision` and `multiproxy/vision-quality` to the corresponding game variants. These aliases refer to saved MultiProxy routes, not to a specific provider advertised in SkyrimNet's model list. It leaves other settings unchanged as parsed YAML, reformats the file, and preserves the original in `OpenRouter.yaml.before-multiproxy-vision.bak` (which can contain your existing secrets; keep it private). Omit `--apply` to preview. Restart Skyrim and take a new OmniSight capture. This configures model routing, not authentication; the selected backend still needs working credentials and image support.
