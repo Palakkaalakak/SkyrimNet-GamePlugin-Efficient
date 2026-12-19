@@ -3,6 +3,8 @@
 import argparse
 from hashlib import sha256
 import json
+import sys
+from tempfile import TemporaryDirectory
 import re
 import shutil
 from pathlib import Path
@@ -30,6 +32,7 @@ RUNTIME_SHA256 = '1ec066fb61ba5e8c73e29e048cd07c26850f74585e3a116005135b31b80048
 YAML_SHA256 = '79005a0d97d5ddabfeeea4cf676af11e647e41d81c9a7722a193022accdb6b7c'
 PROXY_INSTALLER_SHA256 = 'a7d5103570c541c57b2e6719bdc80abbf8deacfab43687a6953844563c41e475'
 PROXY_COMPANION_SHA256 = '6500939f40671dfdefc4b07eb80b1a9632617430e5c4f9f49318eef4ab06b73b'
+PROXY_RUNTIME_SHA256 = '90905e64a840557d8c1bc4f5b74db3d7ee85e3ffb217611cac1c7813acea4159'
 PROXY_TOOLS = 'EfficientPrompts-Tools/MultiProxy/'
 
 
@@ -68,8 +71,72 @@ def multiproxy_bundle(installer, companion):
     return files
 
 
+def portable_proxy(companion, runtime, wheels, work):
+    if sha256(companion.read_bytes()).hexdigest() != PROXY_COMPANION_SHA256:
+        raise ValueError('Unexpected MultiProxy companion ZIP digest')
+    if sha256(runtime.read_bytes()).hexdigest() != PROXY_RUNTIME_SHA256:
+        raise ValueError('Unexpected MultiProxy Python runtime digest')
+    source = ROOT / 'vendor/multiproxy/multiproxy'
+    if not (source / 'installer/build.py').is_file():
+        raise ValueError('Run git submodule update --init before building')
+    if __package__:
+        from .patch_multiproxy import patch
+    else:
+        from patch_multiproxy import patch
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location('upstream_bundle', source / 'installer/build.py')
+    upstream = importlib.util.module_from_spec(spec)
+    saved_path = sys.path[:]
+    try:
+        spec.loader.exec_module(upstream)
+        with TemporaryDirectory(dir=work) as temp:
+            program = Path(temp) / 'program'
+            staged = upstream.stage_program('multiproxy', program)
+            result = {PROXY_TOOLS + name: (program / name).read_bytes() for name in staged}
+    finally:
+        sys.path[:] = saved_path
+    proxy = PROXY_TOOLS + 'multiproxy.py'
+    result[proxy] = patch(result[proxy].decode().replace('\r\n', '\n')).encode()
+    result[PROXY_TOOLS + 'efficient_proxy_mode.py'] = (ROOT / 'utilities/efficient_proxy_mode.py').read_bytes()
+    # Keep the runtime and application as siblings. The launcher also uses this Python for YAML.
+    python = PROXY_TOOLS + 'python/'
+    with ZipFile(runtime) as package:
+        result.update({python + name: package.read(name) for name in package.namelist() if not name.endswith('/')})
+    result[python + 'python314._pth'] = b'python314.zip\r\n.\r\n..\r\n../..\r\n'
+    lock = (source / 'installer/locks/multiproxy.lock.txt').read_text()
+    locked = {name.replace('-', '_'): (version, set(re.findall(r'sha256:([0-9a-f]{64})', hashes)))
+              for name, version, hashes in re.findall(r'^([\w-]+)==([^ \n]+)([^\n]*(?:\n +--hash[^\n]+)*)', lock, re.M)}
+    for wheel in sorted(wheels.glob('*.whl')):
+        name, version = wheel.name.split('-')[:2]
+        item = locked.pop(name, None)
+        if not item or version != item[0] or sha256(wheel.read_bytes()).hexdigest() not in item[1]:
+            raise ValueError(f'Unexpected or duplicate Windows wheel: {wheel.name}')
+        if not wheel.name.endswith(('-win_amd64.whl', '-any.whl')):
+            raise ValueError(f'Not a Windows x64 or portable wheel: {wheel.name}')
+        with ZipFile(wheel) as package:
+            for entry in package.namelist():
+                if not entry.endswith('/'):
+                    key = python + entry
+                    if key in result or '.data/' in entry:
+                        raise ValueError(f'Unexpected wheel layout: {entry}')
+                    result[key] = package.read(entry)
+    if locked:
+        raise ValueError('Missing pinned Windows wheels: ' + ', '.join(sorted(locked)))
+    with ZipFile(companion) as package:
+        result.update({item.filename.replace('\\', '/'): package.read(item) for item in package.infolist() if not item.is_dir()})
+    # Also ship the companion package where the upstream dashboard expects it.
+    result[PROXY_TOOLS + 'mod/SkyrimNetMultiProxy.zip'] = companion.read_bytes()
+    launcher = (ROOT / 'utilities/Setup MultiProxy.cmd').read_text()
+    launcher = launcher.replace(r'runtime\python.exe', r'MultiProxy\python\python.exe').replace(' %*\n', ' --claude %*\n')
+    result['Setup Claude.cmd'] = launcher.replace('\n', '\r\n').encode()
+    result['EfficientPrompts-Tools/setup_multiproxy.py'] = (ROOT / 'utilities/setup_multiproxy.py').read_bytes()
+    result['SKSE/Plugins/SkyrimNet/config/Efficient-discovery.txt'] = b'Run Setup Claude.cmd to link the active settings.\r\n'
+    return result
+
+
 def build(output, version, upstream=None, runtime=None, yaml_wheel=None,
-          proxy_installer=None, proxy_companion=None):
+          proxy_installer=None, proxy_companion=None, proxy_runtime=None, proxy_wheels=None):
     manifest = {
         'id': PACK_ID, 'type': 'bundle', 'title': 'Efficient Prompts for SkyrimNet',
         'tagline': 'Smaller versions of selected SkyrimNet prompts',
@@ -88,7 +155,11 @@ def build(output, version, upstream=None, runtime=None, yaml_wheel=None,
         if runtime is None or yaml_wheel is None:
             raise ValueError('Both --runtime and --yaml-wheel are required for portable setup')
         files.update(portable_setup(runtime, yaml_wheel))
-    if proxy_installer is not None or proxy_companion is not None:
+    if proxy_runtime is not None or proxy_wheels is not None:
+        if runtime or yaml_wheel or proxy_installer or not all((upstream, proxy_companion, proxy_runtime, proxy_wheels)):
+            raise ValueError('Portable proxy requires --upstream, --proxy-companion, --proxy-runtime, and --proxy-wheels only')
+        files.update(portable_proxy(proxy_companion, proxy_runtime, proxy_wheels, output.parent))
+    elif proxy_installer is not None or proxy_companion is not None:
         if any(item is None for item in (upstream, runtime, yaml_wheel, proxy_installer, proxy_companion)):
             raise ValueError('The combined archive needs --upstream, --runtime, --yaml-wheel, --proxy-installer and --proxy-companion')
         files.update(multiproxy_bundle(proxy_installer, proxy_companion))
@@ -130,13 +201,15 @@ def main():
     parser.add_argument('--yaml-wheel', type=Path, help='Pinned Windows PyYAML 6.0.3 CPython 3.13 wheel')
     parser.add_argument('--proxy-installer', type=Path, help='Pinned MultiProxy-Setup-5.1.0.exe')
     parser.add_argument('--proxy-companion', type=Path, help='Pinned SkyrimNetMultiProxy.zip from v5.1.0')
+    parser.add_argument('--proxy-runtime', type=Path, help='Pinned Windows Python 3.14.10 embeddable ZIP')
+    parser.add_argument('--proxy-wheels', type=Path, help='Directory of Windows x64 wheels from the upstream lock')
     parser.add_argument('--version', default='1.0.0')
     args = parser.parse_args()
     if not re.fullmatch(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', args.version):
         parser.error('--version must use MAJOR.MINOR.PATCH')
     try:
         build(args.output, args.version, args.upstream, args.runtime, args.yaml_wheel,
-              args.proxy_installer, args.proxy_companion)
+              args.proxy_installer, args.proxy_companion, args.proxy_runtime, args.proxy_wheels)
     except (OSError, ValueError) as error:
         parser.exit(1, f'Build failed: {error}\n')
 
