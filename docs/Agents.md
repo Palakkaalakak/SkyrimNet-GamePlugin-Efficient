@@ -84,7 +84,7 @@ Next test in an actual save before trimming more context: compare a normal actio
 
 ## MO2 and MultiProxy
 
-**One download:** Install `SkyrimNet-1.4.2-Efficient-1.5.0-MO2.zip` in MO2. It includes SkyrimNet 1.4.2, optimized prompts, usage tooling, the portable Windows x64 MultiProxy application, and both companion DLLs. Keep the usual SkyrimNet prerequisites, including SKSE.
+**One download:** Install `SkyrimNet-1.4.2-Efficient-1.5.1-MO2.zip` in MO2. It includes SkyrimNet 1.4.2, optimized prompts, usage tooling, the portable Windows x64 MultiProxy application, and both companion DLLs. Keep the usual SkyrimNet prerequisites, including SKSE.
 
 1. Back up your settings. Enable the new mod and disable old SkyrimNet, Efficient Prompts and separate MultiProxy companion mod entries. If necessary, launch through MO2 once to generate SkyrimNet settings, then exit.
 2. Right-click the new mod → **Open in Explorer** → **Setup Claude.cmd**. It starts the bundled proxy and discovers the winning MO2 settings. No separate proxy installer, Python install, pip, or YAML path is needed. If a standalone MultiProxy is running, quit it and turn off its Start with Windows option before upgrading. The setup can reuse settings from the previous standard Windows install.

@@ -103,7 +103,7 @@ def portable_proxy(companion, runtime, wheels, work):
     python = PROXY_TOOLS + 'python/'
     with ZipFile(runtime) as package:
         result.update({python + name: package.read(name) for name in package.namelist() if not name.endswith('/')})
-    result[python + 'python314._pth'] = b'python314.zip\r\n.\r\n..\r\n../..\r\n'
+    result[python + 'python314._pth'] = b'python314.zip\r\n.\r\n..\r\n..\\..\r\n'
     lock = (source / 'installer/locks/multiproxy.lock.txt').read_text()
     locked = {name.replace('-', '_'): (version, set(re.findall(r'sha256:([0-9a-f]{64})', hashes)))
               for name, version, hashes in re.findall(r'^([\w-]+)==([^ \n]+)([^\n]*(?:\n +--hash[^\n]+)*)', lock, re.M)}

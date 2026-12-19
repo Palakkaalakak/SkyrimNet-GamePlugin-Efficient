@@ -4,6 +4,9 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+import subprocess
+import sys
+import shutil
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
@@ -72,6 +75,17 @@ class MultiProxySetupTests(unittest.TestCase):
         self.settings = self.overwrite / 'OpenRouter.yaml'
         self.settings.write_text('openrouter:\n  variants:\n    memory: {model_name: original}\n')
         (self.config / 'OpenRouter.yaml').write_text('shadowed\n')
+
+    def test_isolated_launcher_loads_sibling_tools_from_installed_mod(self):
+        tools = self.mod / 'EfficientPrompts-Tools'
+        tools.mkdir()
+        source = Path(__file__).resolve().parents[1]
+        for name in ('setup_multiproxy.py', 'configure_multiproxy_vision.py', 'check_multiproxy_vision.py'):
+            shutil.copyfile(source / name, tools / name)
+        command = [sys.executable, '-I', '-S', '-B', str(tools / 'setup_multiproxy.py'), '--claude', '--help']
+        result = subprocess.run(command, cwd=self.root, capture_output=True, text=True, check=True)
+        self.assertIn('--port', result.stdout)
+        self.assertEqual(result.stderr, '')
 
     def test_registers_active_settings_and_preserves_shadowed_file(self):
         try:

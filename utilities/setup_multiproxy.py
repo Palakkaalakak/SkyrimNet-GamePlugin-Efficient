@@ -16,6 +16,8 @@ if __package__:
     from .configure_multiproxy_vision import configure
     from .check_multiproxy_vision import NoRedirect
 else:
+    # The Windows embeddable interpreter enables safe_path and does not add the script directory.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     from configure_multiproxy_vision import configure
     from check_multiproxy_vision import NoRedirect
 
